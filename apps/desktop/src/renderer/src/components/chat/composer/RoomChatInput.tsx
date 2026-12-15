@@ -32,9 +32,14 @@ import { DesktopUserBubblePorts } from '../transcript/user-bubble-ports'
 import { requestReplyCommentEdit } from '../transcript/reply-comment-target'
 import { ReplyCommentChips } from './ReplyCommentChips'
 import { WebLinkDecoration } from './web-link-decoration'
+import { plainTextToTiptapDoc } from '@/lib/composer/plain-text-to-tiptap-doc'
+import { restorableDraftDoc } from './chat-input/restorable-draft-doc'
+import { clearRoomDraft, getRoomDraft, setRoomDraft } from '@/stores/room-drafts'
 
 export interface RoomComposerProps {
   members: RoomMember[]
+  projectPath?: string
+  placeholder?: string
   bots?: BotSummary[]
   replying?: boolean
   autoFocusOnMount?: boolean
@@ -47,10 +52,34 @@ export interface RoomComposerProps {
   replyComments?: ReplyComment[]
   onRemoveReplyComment?: (id: string) => void
   onClearReplyComments?: () => void
+  draftKey?: string
 }
 
-export function RoomChatInput({
+function editorHasDraftContent(editor: Editor) {
+  let hasSpecialNode = false
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === 'mention' || node.type.name === 'pasteChip') hasSpecialNode = true
+  })
+  return Boolean(editor.getText().trim()) || hasSpecialNode
+}
+
+function saveEditorDraft(key: string | undefined, editor: Editor) {
+  if (!key || editor.isDestroyed) return
+  if (!editorHasDraftContent(editor)) {
+    clearRoomDraft(key)
+    return
+  }
+  setRoomDraft(key, { text: editor.getText(), docJson: editor.getJSON() })
+}
+
+export function RoomChatInput(props: RoomComposerProps) {
+  return <RoomComposer key={props.draftKey} {...props} />
+}
+
+function RoomComposer({
   members,
+  projectPath,
+  placeholder: projectPlaceholder,
   bots,
   replying = false,
   autoFocusOnMount = false,
@@ -63,12 +92,14 @@ export function RoomChatInput({
   replyComments = [],
   onRemoveReplyComment,
   onClearReplyComments,
+  draftKey,
 }: RoomComposerProps) {
   const { t } = useTranslation()
-  const placeholder = t('rooms.composerPlaceholder')
+  const placeholder = projectPlaceholder ?? t('rooms.composerPlaceholder')
   const placeholderRef = useRef(placeholder)
   placeholderRef.current = placeholder
-  const { projectPath: mentionProject } = useMentionContext()
+  const { projectPath: activeMentionProject } = useMentionContext()
+  const mentionProject = projectPath ?? activeMentionProject
   const recentFolders = useAppStore((s) => s.recentFolders)
   const sessionProjectOptions = useMemo(
     () => sessionProjectsOnHost(recentFolders, mentionProject),
@@ -101,6 +132,7 @@ export function RoomChatInput({
   mentionActiveRef.current = mentionActive
   const mentionEmptyByAtRef = useRef<Map<number, string>>(new Map())
   const mentionDismissedAtRef = useRef<Set<number>>(new Set())
+  const isRestoringDraftRef = useRef(false)
 
   const handleMentionSelect = useCallback(
     (value: string, action: 'navigate' | 'select', kindHint?: MentionKind, displayNameHint?: string) => {
@@ -162,6 +194,7 @@ export function RoomChatInput({
   const send = useCallback(async () => {
     const ed = editorRef.current
     if (!ed || ed.isDestroyed || sendingRef.current) return
+    const sentDraft = draftKey ? getRoomDraft(draftKey) : null
     const { segments, mentions: editorMentions } = serializeComposerDocument(ed.getJSON(), ed.getText(), [])
     const trimmed = segmentsText(segments).trim()
     const currentQuotes = quotesRef.current
@@ -195,6 +228,9 @@ export function RoomChatInput({
         payload,
         mentions.length > 0 ? { mentions } : undefined,
       )
+      if (draftKey && getRoomDraft(draftKey) !== sentDraft) return
+      if (draftKey) clearRoomDraft(draftKey)
+      if (ed.isDestroyed || !ed.view.dom.isConnected) return
       onClearQuotesRef.current?.()
       onClearReplyCommentsRef.current?.()
       ed.commands.clearContent(true)
@@ -209,7 +245,7 @@ export function RoomChatInput({
     } finally {
       setSending(false)
     }
-  }, [t])
+  }, [draftKey, t])
 
   const handleKeyDownRef = useRef<(event: KeyboardEvent) => boolean>(() => false)
   handleKeyDownRef.current = (e: KeyboardEvent) => {
@@ -311,6 +347,7 @@ export function RoomChatInput({
       },
     },
     onUpdate: ({ editor: ed }) => {
+      if (isRestoringDraftRef.current) return
       setDraft(ed.getText())
       let hasPaste = false
       let hasMentions = false
@@ -319,6 +356,7 @@ export function RoomChatInput({
         else if (node.type.name === 'mention') hasMentions = true
       })
       setHasPasteChips(hasPaste || hasMentions)
+      saveEditorDraft(draftKey, ed)
 
       const { from } = ed.state.selection
       const $pos = ed.state.doc.resolve(from)
@@ -379,6 +417,30 @@ export function RoomChatInput({
   })
 
   editorRef.current = editor
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !draftKey) return
+    const saved = getRoomDraft(draftKey)
+    isRestoringDraftRef.current = true
+    try {
+      if (saved?.docJson) editor.commands.setContent(restorableDraftDoc(saved.docJson), { emitUpdate: false })
+      else if (saved?.text) editor.commands.setContent(plainTextToTiptapDoc(saved.text), { emitUpdate: false })
+      else editor.commands.clearContent(false)
+      setDraft(saved?.text ?? editor.getText())
+      let hasSpecialNode = false
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'mention' || node.type.name === 'pasteChip') hasSpecialNode = true
+      })
+      setHasPasteChips(hasSpecialNode)
+      setMentionActive(false)
+      mentionInfoRef.current = null
+      mentionEmptyByAtRef.current.clear()
+      mentionDismissedAtRef.current.clear()
+      syncPortalMentionDismissed(editor, mentionDismissedAtRef.current)
+    } finally {
+      isRestoringDraftRef.current = false
+    }
+  }, [editor, draftKey])
 
   useEffect(() => {
     if (editor && !editor.isDestroyed && (editor.storage as unknown as { sessionMentionDecoration?: { context: unknown } }).sessionMentionDecoration) {
