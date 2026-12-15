@@ -98,13 +98,54 @@ describe('project group interactions', () => {
     render(<ProjectGroupEditorDialog api={projectGroupsApiFixture({ save })} project={project} projects={[]}
       onClose={() => {}} onSaved={onSaved} />)
     fireEvent.change(screen.getByRole('textbox', { name: /Group Name|群聊名称/ }), { target: { value: 'Design' } })
-    const sessions = await screen.findByRole('combobox', { name: /Choose a Session|选择会话/ })
-    fireEvent.change(sessions, { target: { value: 'session-a' } })
-    fireEvent.click(screen.getByRole('button', { name: /Add Member|添加成员/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Release Checklist/ }))
     fireEvent.click(screen.getByRole('button', { name: /^Save$|^保存$/ }))
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Design', projectPath: '/project', executionMode: 'serial',
       members: [{ kind: 'existing', sessionId: 'session-a' }] }))
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(projectGroupFixture))
+  })
+
+  it('keeps selections across searches and native discovery without starting agents on open', async () => {
+    const save = vi.fn(async () => projectGroupFixture)
+    const discover = vi.fn(projectGroupsApiFixture().discover).mockRejectedValueOnce(new Error('Offline'))
+    render(<ProjectGroupEditorDialog api={projectGroupsApiFixture({ save, discover })}
+      project={{ path: '/project', name: 'Demo' }} projects={[]} onClose={() => {}} onSaved={() => {}} />)
+    fireEvent.change(screen.getByRole('textbox', { name: /Group Name|群聊名称/ }), { target: { value: 'Team' } })
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Release Checklist/ }))
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'native' } })
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(discover).not.toHaveBeenCalled()
+    const codex = screen.getByRole('button', { name: /^Codex$/ })
+    fireEvent.click(codex)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offline')
+    fireEvent.click(screen.getByRole('button', { name: /Retry|重试/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Native Development/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Existing|已有会话/ }))
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.getByRole('checkbox', { name: /Release Checklist/ })).toBeChecked()
+    fireEvent.click(codex)
+    expect(discover).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('checkbox', { name: /Native Development/ })).toBeChecked()
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /^Save$|^保存$/ }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ members: [
+      { kind: 'existing', sessionId: 'session-a' },
+      { kind: 'native', harnessId: 'codex', candidateId: 'native' },
+    ] }))
+  })
+
+  it('allows repeated new agents and keeps deselection available at the member limit', async () => {
+    render(<ProjectGroupEditorDialog api={projectGroupsApiFixture()} project={{ path: '/project', name: 'Demo' }}
+      projects={[]} onClose={() => {}} onSaved={() => {}} />)
+    const checkbox = await screen.findByRole('checkbox', { name: /Release Checklist/ })
+    fireEvent.click(checkbox)
+    const add = screen.getByRole('button', { name: /New Codex Session|新建 Codex 会话/ })
+    for (let i = 0; i < 15; i++) fireEvent.click(add)
+    expect(add).toBeDisabled()
+    expect(checkbox).toBeEnabled()
+    fireEvent.click(checkbox)
+    expect(add).toBeEnabled()
   })
 
   it('switches a member model and its reasoning effort on that member session', async () => {

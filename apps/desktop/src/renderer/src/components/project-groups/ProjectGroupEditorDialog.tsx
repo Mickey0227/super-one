@@ -1,11 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronUp, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Plus, X } from 'lucide-react'
 import { Button } from '@superone/ui/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@superone/ui/components/ui/dialog'
 import { Input } from '@superone/ui/components/ui/input'
 import { HARNESS_CAPABILITIES } from '@superone/shared/harness/harness-capabilities'
-import type { HarnessId } from '@superone/shared/agent-types'
 import { PROJECT_GROUP_DEFAULT_TURN_LIMIT, PROJECT_GROUP_MAX_MEMBERS, PROJECT_GROUP_MAX_TURN_LIMIT, type NativeSessionCandidate, type NativeSessionHarness, type ProjectGroupExecutionMode, type ProjectGroupMemberInput, type ProjectGroupsAPI, type ProjectGroupSummary } from '@superone/shared/project-groups'
 
 type Project = { path: string; name: string }
@@ -22,7 +21,7 @@ export function ProjectGroupEditorDialog({ project, projects, group, api, onClos
   const [path, setPath] = useState(project.path)
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto" aria-describedby={undefined}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl" aria-describedby={undefined}>
         <DialogHeader><DialogTitle>{t(group ? 'projectGroups.edit' : 'projectGroups.create')}</DialogTitle></DialogHeader>
         <label className="grid gap-1 text-sm">
           {t('projectGroups.project')}
@@ -81,7 +80,7 @@ function GroupFields({ path, group, api, onClose, onSaved }: {
   }
 
   return (
-    <form className="grid gap-4" onSubmit={(event) => void submit(event)}>
+    <form className="grid min-w-0 gap-4" onSubmit={(event) => void submit(event)}>
       <label className="grid gap-1 text-sm">
         {t('projectGroups.name')}
         <Input value={name} onChange={(event) => setName(event.target.value)} required maxLength={60} />
@@ -99,30 +98,43 @@ function GroupFields({ path, group, api, onClose, onSaved }: {
           <Input type="number" min={1} max={PROJECT_GROUP_MAX_TURN_LIMIT} required value={limit} onChange={(event) => setLimit(event.target.value)} />
         </label>
       </div>
-      <fieldset className="grid min-w-0 gap-2">
-        <legend className="mb-1 text-sm font-medium">{t('projectGroups.members')}</legend>
-        {members.map((member, index) => (
-          <div key={member.key} className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <Input aria-label={t('projectGroups.memberName')} placeholder={member.defaultName} value={member.input.name ?? ''} maxLength={60}
-                onChange={(event) => setMembers((current) => current.map((item) => item.key === member.key ? { ...item, input: { ...item.input, name: event.target.value } } : item))} />
-              <p className="truncate text-xs text-muted-foreground" title={member.subtitle}>{member.subtitle}</p>
-            </div>
-            <Button type="button" size="icon" variant="ghost" aria-label="Move member up" disabled={index === 0}
-              onClick={() => setMembers((current) => { const next = [...current]; [next[index - 1], next[index]] = [next[index]!, next[index - 1]!]; return next })}><ChevronUp /></Button>
-            <Button type="button" size="icon" variant="ghost" aria-label="Move member down" disabled={index === members.length - 1}
-              onClick={() => setMembers((current) => { const next = [...current]; [next[index], next[index + 1]] = [next[index + 1]!, next[index]!]; return next })}><ChevronDown /></Button>
-            <Button type="button" size="icon" variant="ghost" aria-label={t('projectGroups.remove', { name: member.subtitle })}
-              onClick={() => setMembers((current) => current.filter((item) => item.key !== member.key))}><X /></Button>
+      <fieldset disabled={saving} className="grid min-w-0 gap-4 md:grid-cols-2">
+        <legend className="sr-only">{t('projectGroups.members')}</legend>
+        <div className="min-w-0">
+            {optionError ? <div className="flex flex-wrap items-center gap-2" role="alert">
+              <span className="break-all text-xs text-destructive">{optionError}</span>
+              <Button size="sm" type="button" variant="outline" onClick={() => { setOptionError(''); setRevision((current) => current + 1) }}>{t('common.retry')}</Button>
+            </div> : options ? (
+              <MemberPicker api={api} path={path} options={options} members={members}
+                onChange={setMembers} />
+            ) : <span role="status" className="text-sm text-muted-foreground">{t('common.loading')}</span>}
+        </div>
+        <div className="min-w-0 space-y-3 border-t pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-4">
+          <h3 className="flex justify-between text-sm font-medium" aria-live="polite">
+            {t('projectGroups.selectedMembers')}
+            <span className="tabular-nums">{members.length} / {PROJECT_GROUP_MAX_MEMBERS}</span>
+          </h3>
+          {!members.length && <p className="text-sm text-muted-foreground">{t('projectGroups.memberHint')}</p>}
+          {members.length >= PROJECT_GROUP_MAX_MEMBERS && <p role="status" className="text-sm">{t('projectGroups.memberLimit')}</p>}
+          <div className="max-h-72 space-y-2 overflow-y-auto p-1">
+            {members.map((member, index) => (
+              <div key={member.key} className="flex items-center gap-1">
+                <span className="w-5 text-center text-xs tabular-nums text-muted-foreground">{index + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <Input aria-label={t('projectGroups.memberName')} placeholder={member.defaultName} value={member.input.name ?? ''} maxLength={60}
+                    onChange={(event) => setMembers((current) => current.map((item) => item.key === member.key ? { ...item, input: { ...item.input, name: event.target.value } } : item))} />
+                  <p className="truncate text-xs text-muted-foreground" title={member.subtitle}>{member.subtitle}</p>
+                </div>
+                <Button type="button" size="icon" variant="ghost" aria-label={t('projectGroups.moveUp')} disabled={index === 0}
+                  onClick={() => setMembers((current) => { const next = [...current]; [next[index - 1], next[index]] = [next[index]!, next[index - 1]!]; return next })}><ChevronUp /></Button>
+                <Button type="button" size="icon" variant="ghost" aria-label={t('projectGroups.moveDown')} disabled={index === members.length - 1}
+                  onClick={() => setMembers((current) => { const next = [...current]; [next[index], next[index + 1]] = [next[index + 1]!, next[index]!]; return next })}><ChevronDown /></Button>
+                <Button type="button" size="icon" variant="ghost" aria-label={t('projectGroups.remove', { name: member.subtitle })}
+                  onClick={() => setMembers((current) => current.filter((item) => item.key !== member.key))}><X /></Button>
+              </div>
+            ))}
           </div>
-        ))}
-        {optionError ? <div className="flex flex-wrap items-center gap-2" role="alert">
-          <span className="break-all text-xs text-destructive">{optionError}</span>
-          <Button size="sm" type="button" variant="outline" onClick={() => { setOptionError(''); setRevision((current) => current + 1) }}>{t('common.retry')}</Button>
-        </div> : options ? (
-          members.length < PROJECT_GROUP_MAX_MEMBERS && <MemberPicker api={api} path={path} options={options} members={members}
-            onAdd={(member) => setMembers((current) => [...current, member])} />
-        ) : <span role="status" className="text-sm text-muted-foreground">{t('common.loading')}</span>}
+        </div>
       </fieldset>
       {error && <p role="alert" className="break-all text-sm text-destructive">{error}</p>}
       <DialogFooter>
@@ -133,72 +145,88 @@ function GroupFields({ path, group, api, onClose, onSaved }: {
   )
 }
 
-function MemberPicker({ path, api, options, members, onAdd }: {
-  path: string; api: ProjectGroupsAPI; options: Options; members: DraftMember[]; onAdd: (member: DraftMember) => void
+type Discovery = { loading: true } | { error: string } | { rows: NativeSessionCandidate[] }
+
+function MemberPicker({ path, api, options, members, onChange }: {
+  path: string; api: ProjectGroupsAPI; options: Options; members: DraftMember[]; onChange: (members: DraftMember[]) => void
 }) {
   const { t } = useTranslation()
-  const [kind, setKind] = useState<ProjectGroupMemberInput['kind']>('existing')
-  const [selected, setSelected] = useState('')
-  const [harness, setHarness] = useState<HarnessId | ''>('')
-  const [candidates, setCandidates] = useState<NativeSessionCandidate[]>()
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const harnesses = kind === 'native' ? nativeHarnesses.filter((id) => options.harnesses.includes(id)) : options.harnesses
-  const chosenHarness = harnesses.includes(harness as HarnessId) ? harness as HarnessId : harnesses[0]
-  const available = kind === 'existing'
-    ? options.sessions.filter((row) => !members.some((member) => member.key === row.sessionId)).map((row) => ({ id: row.sessionId, title: row.title, harnessId: row.harnessId }))
-    : (candidates ?? []).filter((row) => !members.some((member) => member.key === `${row.harnessId}:${row.id}`))
-  const selectedOption = available.find((item) => item.id === selected)
-
-  const discover = async () => {
-    if (!chosenHarness || loading) return
-    setLoading(true)
-    setError('')
-    setSelected('')
-    try { setCandidates(await api.discover(path, chosenHarness as NativeSessionHarness)) }
-    catch (cause) { setError(String(cause)) }
-    finally { setLoading(false) }
+  const [query, setQuery] = useState('')
+  const [source, setSource] = useState<NativeSessionHarness | 'existing'>('existing')
+  const [results, setResults] = useState<Partial<Record<NativeSessionHarness, Discovery>>>({})
+  const full = members.length >= PROJECT_GROUP_MAX_MEMBERS
+  const selected = new Set(members.map((member) => member.key))
+  const state = source === 'existing' ? undefined : results[source]
+  const discover = async (id: NativeSessionHarness) => {
+    if (results[id] && 'loading' in results[id]) return
+    const update = (value: Discovery) => setResults((prev) => ({ ...prev, [id]: value }))
+    update({ loading: true })
+    try { update({ rows: await api.discover(path, id) }) }
+    catch (cause) { update({ error: String(cause) }) }
   }
 
-  const add = () => {
-    if (kind === 'new' && chosenHarness) {
-      const harnessName = HARNESS_CAPABILITIES[chosenHarness].displayName
-      onAdd({ key: crypto.randomUUID(), defaultName: harnessName, subtitle: `${harnessName} · 新建会话`, input: { kind, harnessId: chosenHarness } })
-    } else if (kind === 'existing' && selectedOption) {
-      const harnessName = HARNESS_CAPABILITIES[(selectedOption as { harnessId: HarnessId }).harnessId].displayName
-      onAdd({ key: selectedOption.id, defaultName: harnessName, subtitle: `${harnessName} · ${selectedOption.title}`, input: { kind, sessionId: selectedOption.id } })
-    } else if (kind === 'native' && chosenHarness && selectedOption) {
-      const harnessName = HARNESS_CAPABILITIES[chosenHarness].displayName
-      onAdd({ key: `${chosenHarness}:${selectedOption.id}`, defaultName: harnessName, subtitle: `${harnessName} · ${selectedOption.title}`, input: { kind, harnessId: chosenHarness as NativeSessionHarness, candidateId: selectedOption.id } })
-    }
-    setSelected('')
-  }
+  const rows: DraftMember[] = source === 'existing'
+    ? options.sessions.map(({ sessionId, title, harnessId }) => {
+      const agent = HARNESS_CAPABILITIES[harnessId].displayName
+      return { key: sessionId, defaultName: agent, subtitle: agent + ' · ' + title, input: { kind: 'existing', sessionId } }
+    })
+    : (state && 'rows' in state ? state.rows : []).map(({ id, title, harnessId }) => {
+      const agent = HARNESS_CAPABILITIES[harnessId].displayName
+      return { key: harnessId + ':' + id, defaultName: agent, subtitle: agent + ' · ' + title, input: { kind: 'native', harnessId, candidateId: id } }
+    })
+  const term = query.trim().toLowerCase()
+  const visible = rows.filter((row) => row.subtitle.toLowerCase().includes(term))
 
   return (
-    <div className="grid gap-2">
-      <select aria-label={t('projectGroups.memberSource')} className={selectClass} value={kind} disabled={loading}
-        onChange={(event) => { setKind(event.target.value as typeof kind); setSelected(''); setCandidates(undefined); setError('') }}>
-        <option value="existing">{t('projectGroups.existing')}</option>
-        <option value="native">{t('projectGroups.native')}</option>
-        <option value="new">{t('projectGroups.new')}</option>
-      </select>
-      {kind !== 'existing' && <select aria-label={t('projectGroups.harness')} className={selectClass} value={chosenHarness ?? ''} disabled={loading || !chosenHarness}
-        onChange={(event) => { setHarness(event.target.value as HarnessId); setCandidates(undefined); setSelected(''); setError('') }}>
-        {harnesses.map((id) => <option key={id} value={id}>{HARNESS_CAPABILITIES[id].displayName}</option>)}
-      </select>}
-      {kind === 'native' && <Button type="button" variant="outline" disabled={loading || !chosenHarness} onClick={() => void discover()}>
-        {t(loading ? 'common.loading' : 'projectGroups.discover')}
-      </Button>}
-      {kind !== 'new' && <select aria-label={t('projectGroups.choose')} className={selectClass} value={selected} disabled={loading || !available.length}
-        onChange={(event) => setSelected(event.target.value)}>
-        <option value="">{t('projectGroups.choose')}</option>
-        {available.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-      </select>}
-      {kind === 'native' && candidates?.length === 0 && <p className="text-xs text-muted-foreground">{t('projectGroups.noNative')}</p>}
-      {error && <p role="alert" className="break-all text-xs text-destructive">{error}</p>}
-      <Button type="button" size="sm" variant="outline" disabled={kind === 'new' ? !chosenHarness : !selectedOption || loading} onClick={add}>
-        {t('projectGroups.add')}
-      </Button>
+    <div className="grid min-w-0 gap-2">
+      <h3 className="text-sm font-medium">{t('projectGroups.new')}</h3>
+      <div className="flex max-h-24 flex-wrap gap-1 overflow-auto p-1">
+        {options.harnesses.map((harnessId) => {
+          const agent = HARNESS_CAPABILITIES[harnessId].displayName
+          return <Button key={harnessId} type="button" variant="outline" size="sm" disabled={full}
+            aria-label={t('projectGroups.newAgent', { agent })}
+            onClick={() => onChange([...members, { key: crypto.randomUUID(), defaultName: agent,
+              subtitle: agent + ' · ' + t('projectGroups.new'), input: { kind: 'new', harnessId } }])}>
+            <Plus aria-hidden="true" />{agent}
+          </Button>
+        })}
+      </div>
+      <h3 className="border-t pt-2 text-sm font-medium">{t('projectGroups.choose')}</h3>
+      <div role="group" aria-label={t('projectGroups.memberSource')} className="flex flex-wrap items-center gap-1">
+        <Button type="button" size="sm" variant={source === 'existing' ? 'secondary' : 'ghost'}
+          aria-pressed={source === 'existing'} onClick={() => setSource('existing')}>{t('projectGroups.existing')}</Button>
+        {nativeHarnesses.some((id) => options.harnesses.includes(id)) && (
+          <span className="border-l pl-2 text-xs text-muted-foreground">{t('projectGroups.native')}</span>
+        )}
+        {nativeHarnesses.filter((id) => options.harnesses.includes(id)).map((id) => (
+          <Button key={id} type="button" size="sm" variant={source === id ? 'secondary' : 'ghost'}
+            aria-pressed={source === id} onClick={() => { setSource(id); if (!results[id]) void discover(id) }}>
+            {HARNESS_CAPABILITIES[id].displayName}
+          </Button>
+        ))}
+      </div>
+      {source !== 'existing' && <div className="flex items-center justify-between text-xs text-muted-foreground">
+        {HARNESS_CAPABILITIES[source].displayName}
+        <Button type="button" variant="ghost" size="sm" disabled={!!state && 'loading' in state}
+          onClick={() => void discover(source)}>{t(state && 'error' in state ? 'common.retry' : 'projectGroups.refresh')}</Button>
+      </div>}
+      <Input type="search" aria-label={t('projectGroups.searchSessions')} placeholder={t('projectGroups.searchSessions')}
+        value={query} onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }} />
+      <div className="max-h-52 min-h-16 overflow-y-auto text-sm">
+        {state && 'loading' in state ? <p role="status">{t('common.loading')}</p>
+          : state && 'error' in state ? <p role="alert" className="break-words text-destructive">{state.error}</p>
+          : !visible.length ? <p role="status" className="p-2 text-muted-foreground">
+            {t(term ? 'projectGroups.noMatches' : source === 'existing' ? 'projectGroups.noSessions' : 'projectGroups.noNative')}
+          </p> : visible.map((row) => {
+            const checked = selected.has(row.key)
+            return <label key={row.key} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 hover:bg-muted has-checked:bg-accent has-disabled:opacity-50">
+              <input type="checkbox" checked={checked} disabled={full && !checked}
+                onChange={() => onChange(checked ? members.filter((item) => item.key !== row.key) : [...members, row])} />
+              <span className="min-w-0 truncate" title={row.subtitle}>{row.subtitle}</span>
+            </label>
+          })}
+      </div>
     </div>
   )
 }
