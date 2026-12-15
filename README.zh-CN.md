@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></sub>
+  <sub><a href="README.upstream.md">English</a> · <a href="README.zh-CN.md">简体中文</a></sub>
 </p>
 
 <p align="center">

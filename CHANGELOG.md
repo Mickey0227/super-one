@@ -1,5 +1,21 @@
 # Changelog
 
+<a id="personal"></a>
+
+## Personal Edition · 2026-12-15
+
+个人分支开发记录 · Development snapshot of the personal branch
+
+- [4b462c253](https://github.com/Mickey0227/super-one/commit/4b462c253) 搜索并多选群成员，跨搜索保留选择 · Search and select members across filters
+- [b0ef9ab30](https://github.com/Mickey0227/super-one/commit/b0ef9ab30) 项目群、原生会话与提及顺序 · Project groups, native sessions and mention order
+- [3a3eb273a](https://github.com/Mickey0227/super-one/commit/3a3eb273a) DeepSeek 路由和推理选项 · DeepSeek routing and reasoning options
+- [f572ca01f](https://github.com/Mickey0227/super-one/commit/f572ca01f) Codex 空闲连接管理 · Idle Codex connections
+- [fc0521fa2](https://github.com/Mickey0227/super-one/commit/fc0521fa2) Antigravity 共享会话目录 · Shared Antigravity session directories
+- [49c84e87c](https://github.com/Mickey0227/super-one/commit/49c84e87c) 画中画控件布局 · Expanded preview controls
+- [725998d51](https://github.com/Mickey0227/super-one/commit/725998d51) 群聊富文本草稿 · Rich text drafts per room
+
+## 上游发布记录 · Upstream releases
+
 All notable changes to SuperOne are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
