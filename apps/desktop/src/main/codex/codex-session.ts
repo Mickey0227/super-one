@@ -70,6 +70,7 @@ export interface CodexSession {
   connectionAuth: CodexProjectAuth | null
   connectionPromise: Promise<AppServerConnectionHandle> | null
   connectionPromiseAuth: CodexProjectAuth | null
+  idleCloseTimer: ReturnType<typeof setTimeout> | null
   apiProviderId: string | null
   notificationDispatcher: NotificationDispatcher | null
   promptPrediction: CodexPromptPrediction | null
@@ -131,6 +132,7 @@ export function createCodexSession(
     connectionAuth: null,
     connectionPromise: null,
     connectionPromiseAuth: null,
+    idleCloseTimer: null,
     apiProviderId: apiProviderId ?? null,
     notificationDispatcher: null,
     promptPrediction: null,
@@ -151,7 +153,15 @@ export function resolveCodexSessionCwd(session: CodexSession, projectPath: strin
   return cwd
 }
 
+export function cancelCodexIdleTimer(session: CodexSession): void {
+  if (session.idleCloseTimer) {
+    clearTimeout(session.idleCloseTimer)
+    session.idleCloseTimer = null
+  }
+}
+
 export function tearDownForkRuntime(session: CodexSession, reason: string): void {
+  cancelCodexIdleTimer(session)
   session.promptPrediction?.invalidate()
   const dispatcher = session.notificationDispatcher
   const forkListeners = Array.from(session.forkListeners.values())

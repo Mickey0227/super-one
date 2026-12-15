@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { elicitationFormRequest } from '@superone/shared/schema-form'
 import type { CodexSubagentActivity } from '@superone/shared/codex-metadata'
@@ -2767,7 +2768,7 @@ describe('runCodexTurn turn/start payload', () => {
     expect(request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
       sandboxPolicy: expect.objectContaining({
         type: 'workspaceWrite',
-        writableRoots: ['/project', '/shared'],
+        writableRoots: [resolve('/project'), resolve('/shared')],
       }),
     }))
   })

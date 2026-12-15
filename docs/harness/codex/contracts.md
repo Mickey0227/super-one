@@ -815,3 +815,41 @@ these checks.
 - `sessionInputSaved` replaces the realtime `sessionEndInputSaved` item and adds
   `reason: 'chunk' | 'sessionEnd'`. The `transcriptSegment` projection still
   filters it out.
+
+## 0.173.0 project groups
+
+The default CLI app-server exposes the experimental `project/list` and
+`project/create` calls. Both `thread/start` and `thread/metadata/update` accept
+`projectId`. Saving a group registers the project in the background. A new
+thread can start before registration finishes and receive the assignment by
+metadata update. Existing threads retain their assignment and sessions keep
+their configured model route. Registration errors are logged and leave the
+local group available. The app-server owns the native project catalog.
+
+Roots are compared through `normalizeNativeProjectPath` and written through
+`nativeProjectRootPath`, so `\\?\`-prefixed or trailing-separator spellings reuse
+the same project and the create/update calls store the plain spelling Desktop
+itself writes. A root recorded with the verbatim prefix by an earlier build is
+repaired in place with `project/update` when the project has a single root.
+
+### Desktop sidebar visibility is client state, not catalog state
+
+Codex Desktop's own "Projects" sidebar does not read the app-server catalog. It
+renders atoms the Electron client keeps in `~/.codex/.codex-global-state.sqlite`:
+`local-projects` and `project-order` (scope `global`),
+`thread-project-assignments`, and, per client owner,
+`electron-owner-atoms:<ownerId>/unified-sidebar-project-order-v1`. A project that
+exists in `state_5.sqlite` (`projects`, `project_roots`, `threads.project_id`) and
+enumerates through `project/list` still stays hidden until the Desktop client
+itself writes those atoms through its own IPC path (`writeProject`). The
+one-shot `app-server-projects-migration-by-host` value marks that migration done
+and does not revisit later projects.
+
+Tooling consequence: no app-server call makes Desktop show a SuperOne-created
+project. `project/move` only reorders the app-server catalog, and
+`thread/metadata/update` already lands the assignment, so SuperOne does not
+reorder the user's projects. Repairs are limited to catalog data
+(`project/create` roots, `project/update` for a verbatim root). A user who needs
+the sidebar entry creates, renames, or reorders that project once in Codex
+Desktop; the next client write records the atoms and the project appears after
+the following launch.

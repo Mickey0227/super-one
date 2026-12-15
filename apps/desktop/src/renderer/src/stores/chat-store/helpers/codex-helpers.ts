@@ -201,7 +201,7 @@ export function resolveDefaultCodexSelection(models: ModelOption[]): { modelId: 
   const model = models.find((entry) => entry.id === selection.modelId)
   return {
     ...selection,
-    serviceTier: resolveCodexFastServiceTier(model, defaults.fastMode),
+    serviceTier: resolveCodexFastServiceTier(model, defaults.fastMode) ?? model?.defaultServiceTier ?? null,
   }
 }
 

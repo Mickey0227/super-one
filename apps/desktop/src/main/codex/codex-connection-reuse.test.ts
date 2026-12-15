@@ -45,21 +45,29 @@ const { isCodexBrowserAndComputerUseDenied } = await import('./codex-managed-cap
 function makeFakeHandle(requirements: Record<string, unknown> | null = null) {
   let closed = false
   const closedListeners = new Set<(info: { code: number | null; signal: NodeJS.Signals | null; stderr: string }) => void>()
-  const completeImmediately = async () => ({ method: 'turn/completed', params: { turn: { status: 'completed' } } })
+  // The dispatcher reads continuously. Emit one completion per turn/start.
+  let pending = Promise.withResolvers<unknown>()
   return {
     connection: {
       request: vi.fn<(method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>>()
         .mockImplementation(async (method: string) => {
           if (method === 'configRequirements/read') return { requirements }
           if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'thread-abc' } }
-          if (method === 'turn/start') return { turn: { id: 'turn-1' } }
+          if (method === 'turn/start') {
+            pending.resolve({ method: 'turn/completed', params: { threadId: 'thread-abc', turn: { id: 'turn-1', status: 'completed' } } })
+            return { turn: { id: 'turn-1' } }
+          }
           return {}
         }),
       respond: vi.fn(),
       notify: vi.fn(),
-      nextNotification: vi.fn().mockImplementation(completeImmediately),
+      nextNotification: vi.fn(async () => {
+        const event = await pending.promise
+        pending = Promise.withResolvers<unknown>()
+        return event
+      }),
     },
-    close: vi.fn(async () => { closed = true }),
+    close: vi.fn(async () => { closed = true; pending.resolve(null) }),
     getStderr: () => '',
     onClosed: (cb: (info: { code: number | null; signal: NodeJS.Signals | null; stderr: string }) => void) => {
       closedListeners.add(cb)
@@ -98,9 +106,7 @@ describe('Codex session connection reuse', () => {
     const auth = { mode: 'auto' as const }
 
     await runCodexTurn(session, auth, '/project', { prompt: 'first', model: 'gpt-5.4', permissionPreset: 'default' })
-    handle.connection.nextNotification.mockImplementation(async () => ({ method: 'turn/completed', params: { turn: { status: 'completed' } } }))
     await runCodexTurn(session, auth, '/project', { prompt: 'second', model: 'gpt-5.4', permissionPreset: 'default' })
-    handle.connection.nextNotification.mockImplementation(async () => ({ method: 'turn/completed', params: { turn: { status: 'completed' } } }))
     await runCodexTurn(session, auth, '/project', { prompt: 'third', model: 'gpt-5.4', permissionPreset: 'default' })
 
     expect(createHandleMock).toHaveBeenCalledTimes(1)
@@ -144,7 +150,6 @@ describe('Codex session connection reuse', () => {
     expect(session.pendingInstruction).toBeNull()
 
     handle.connection.request.mockClear()
-    handle.connection.nextNotification.mockImplementation(async () => ({ method: 'turn/completed', params: { turn: { status: 'completed' } } }))
     await runCodexTurn(session, { mode: 'auto' }, '/project', { prompt: 'second', model: 'gpt-5.4', permissionPreset: 'default' })
 
     const secondTurn = handle.connection.request.mock.calls.find(([method]) => method === 'turn/start')
@@ -202,5 +207,32 @@ describe('Codex session connection reuse', () => {
 
     await runCodexTurn(session, auth, '/project', { prompt: 'second', model: 'gpt-5.4', permissionPreset: 'default' })
     expect(createHandleMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('reclaims idle connections after timeout while preserving threadId for thread/resume', async () => {
+    const prevIdle = process.env.SUPERONE_CODEX_IDLE_TIMEOUT_MS
+    process.env.SUPERONE_CODEX_IDLE_TIMEOUT_MS = '25'
+    try {
+      const handleA = makeFakeHandle()
+      const handleB = makeFakeHandle()
+      createHandleMock.mockResolvedValueOnce(handleA).mockResolvedValueOnce(handleB)
+
+      const session = trackSession(createCodexSession('/project', 'gpt-5.4', undefined, undefined, 'default'))
+      const auth = { mode: 'auto' as const }
+      await runCodexTurn(session, auth, '/project', { prompt: 'first', model: 'gpt-5.4', permissionPreset: 'default' })
+      expect(session.threadId).toBe('thread-abc')
+
+      await new Promise((r) => setTimeout(r, 80))
+      expect(handleA.close).toHaveBeenCalledTimes(1)
+      expect(session.threadId).toBe('thread-abc')
+
+      await runCodexTurn(session, auth, '/project', { prompt: 'second', model: 'gpt-5.4', permissionPreset: 'default' })
+      expect(createHandleMock).toHaveBeenCalledTimes(2)
+      const resumeCall = handleB.connection.request.mock.calls.find(([method]) => method === 'thread/resume')
+      expect(resumeCall?.[1]).toMatchObject({ threadId: 'thread-abc' })
+    } finally {
+      if (prevIdle === undefined) delete process.env.SUPERONE_CODEX_IDLE_TIMEOUT_MS
+      else process.env.SUPERONE_CODEX_IDLE_TIMEOUT_MS = prevIdle
+    }
   })
 })

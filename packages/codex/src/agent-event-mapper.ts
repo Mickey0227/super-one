@@ -14,6 +14,7 @@ import { codexTodoListTodos, createCodexContentStream } from '@superone/shared/c
  */
 import { buildAgentErrorInfo } from '@superone/shared/agent-error'
 import { appendAggregatedOutput } from '@superone/shared/codex-command-output'
+import { extractCodexRetryDelayMs } from './codex-config-defaults'
 import {
   readCodexAgentMessageDelivery,
   readCodexErrorOverrides,
@@ -725,9 +726,15 @@ export function createCodexAgentEventMapper(
         }
         case 'error': {
           if (readBoolean(params.willRetry) === true) {
-            // Codex retries in-process and reports no backoff delay, so keep the
-            // count only — a give-up can then say how many attempts it burned.
-            retriedErrors.push(extractError(params))
+            const errMsg = extractError(params)
+            retriedErrors.push(errMsg)
+            options.emit({
+              type: 'api_retry',
+              attempt: retriedErrors.length,
+              delayMs: extractCodexRetryDelayMs(params, errMsg),
+              message: errMsg,
+              phase: 'retrying',
+            })
             break
           }
           result.error = extractError(params)

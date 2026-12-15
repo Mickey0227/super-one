@@ -13,6 +13,8 @@ import { botCliEnvForSession, botToolsBinPath, codexBotMcpServersForSession } fr
 import { DEADLINE_EXCEEDED, INTERRUPT_CANCEL_TIMEOUT_MS, withDeadline } from '../promise-deadline'
 import { trace } from '../agent/event-trace'
 import { ensureCodexProxyUrl } from '../providers/llm-proxy-manager'
+import { CODEX_CLI_ACCOUNT_ID } from '@superone/shared/codex-accounts'
+import { flushNativeCodexThreadProject, nativeCodexProvider, startNativeCodexProjectThread } from '../project-groups/native-codex-projects'
 import {
   asRecord,
   buildAppServerEnv,
@@ -41,7 +43,11 @@ import type {
   CodexSteerInput,
   PendingCodexApprovalResponse,
 } from './codex-session'
-import { resolveCodexSessionCwd as resolveCwd, tearDownForkRuntime } from './codex-session'
+import {
+  cancelCodexIdleTimer,
+  resolveCodexSessionCwd as resolveCwd,
+  tearDownForkRuntime,
+} from './codex-session'
 export { resolveCodexSessionCwd as resolveCwd } from './codex-session'
 import type {
   AgentEvent,
@@ -87,7 +93,9 @@ export { buildCodexAttachmentInput as buildCodexQueuedInput } from '@superone/ru
 import { buildCodexWorkspaceWriteSandboxPolicy } from '@superone/codex'
 import {
   JSON_RPC_METHOD_NOT_FOUND,
+  createCodexConcurrencyLimiter,
   elicitationCancelResult,
+  extractCodexRetryDelayMs,
   isCodexUserVerificationElicitation,
   readCodexAgentMessageDelivery,
   readCodexAsyncUserInputQuestions,
@@ -95,7 +103,11 @@ import {
   readCodexErrorOverrides,
   readCodexImageGenerationFailure,
   readCodexMcpWwwAuthenticate,
+  resolveCodexIdleTimeoutMs,
+  resolveCodexMaxConcurrentTurns,
 } from '@superone/codex'
+
+const codexTurnLimiter = createCodexConcurrencyLimiter(resolveCodexMaxConcurrentTurns())
 import { CodexTurnUsageAccumulator } from './codex-usage-accumulator'
 import {
   clearCodexManagedCapabilityPolicy,
@@ -161,6 +173,7 @@ export interface CodexRunStreamCallbacks {
     durationMs?: number
   }) => void
   onCompactionFailed?: (error: string) => void
+  onApiRetry?: (info: { attempt: number; delayMs: number; message: string }) => void
   onInteractionResolved?: (event: Extract<AgentEvent, { type: 'interaction_resolved' }>) => void
   onPermissionRequest?: (request: PermissionRequest) => void
   onAskUserQuestion?: (request: AskUserQuestionRequest) => void
@@ -957,6 +970,7 @@ async function processServerRequestImpl(
 }
 
 export async function closeSessionConnection(session: CodexSession): Promise<void> {
+  cancelCodexIdleTimer(session)
   if (!session.connectionHandle && session.connectionPromise) {
     try { await session.connectionPromise } catch { /* creation already failed or was discarded */ }
   }
@@ -983,6 +997,56 @@ export async function closeSessionConnection(session: CodexSession): Promise<voi
   }
 }
 
+async function closeIdleSessionConnection(session: CodexSession): Promise<void> {
+  if (session.runningController || session.connectionPromise || !session.connectionHandle) return
+  const handle = session.connectionHandle
+  const dispatcher = session.notificationDispatcher
+  const forkListeners = Array.from(session.forkListeners.values())
+  const threadId = session.threadId
+  session.promptPrediction?.invalidate()
+  session.forkListeners.clear()
+  session.forkCallbacks = null
+  session.connectionHandle = null
+  session.connectionAuth = null
+  session.connectionPromise = null
+  session.connectionPromiseAuth = null
+  session.notificationDispatcher = null
+  session.promptPrediction = null
+  session.threadReady = false
+  for (const listener of forkListeners) {
+    try { listener.stop('idle timeout') } catch { /* ignore */ }
+  }
+  if (dispatcher) {
+    try { dispatcher.close('idle timeout') } catch { /* ignore */ }
+  }
+  log.info(
+    '[codex] connection detached sid=%s thread=%s conn=%s reason=idle',
+    session.superoneSessionId,
+    threadId ?? 'none',
+    handle.id ?? 'unknown',
+  )
+  trace('codex.connection', 'detached', {
+    sessionId: session.superoneSessionId,
+    threadId,
+    connectionId: handle.id ?? null,
+    reason: 'idle',
+  }, session.superoneSessionId)
+  try { await handle.close() } catch (err) {
+    log.warn('[codex] idle close connection error:', err instanceof Error ? err.message : String(err))
+  }
+}
+
+function scheduleCodexIdleClose(session: CodexSession): void {
+  cancelCodexIdleTimer(session)
+  const idleTimeoutMs = resolveCodexIdleTimeoutMs()
+  if (idleTimeoutMs <= 0 || !session.connectionHandle || session.runningController) return
+  session.idleCloseTimer = setTimeout(() => {
+    session.idleCloseTimer = null
+    void closeIdleSessionConnection(session)
+  }, idleTimeoutMs)
+  session.idleCloseTimer.unref?.()
+}
+
 function authsMatch(a: CodexProjectAuth, b: CodexProjectAuth): boolean {
   return a.mode === b.mode && a.accountId === b.accountId && normalizeApiKey(a.apiKey) === normalizeApiKey(b.apiKey)
 }
@@ -1006,6 +1070,7 @@ export async function withSessionConnection<T>(
     handle: AppServerConnectionHandle,
   ) => Promise<T>,
 ): Promise<T> {
+  cancelCodexIdleTimer(session)
   if (session.connectionPromise) {
     const pendingMatches = Boolean(
       session.connectionPromiseAuth && authsMatch(session.connectionPromiseAuth, auth),
@@ -1179,6 +1244,7 @@ export async function withThreadConnection<T>(
         const wasThreadReady = session.threadReady
         const threadId = await resolveThread(connection, session, projectPath, cwd, permissionProfile, {
           onStartingNewThread: () => { mutationStarted = true },
+          auth,
         })
         threadResolved = true
         return operation({
@@ -1322,7 +1388,7 @@ export async function resolveThread(
   projectPath: string,
   cwd: string,
   permissionProfile: ReturnType<typeof resolvePermissionProfile>,
-  options?: { onStartingNewThread?: () => void },
+  options?: { onStartingNewThread?: () => void; auth?: CodexProjectAuth },
 ): Promise<string> {
   let providerOverride = getCodexProviderOverrideFor(session.apiProviderId)
   const proxyUrl = await ensureCodexProxyUrl(session.apiProviderId)
@@ -1351,25 +1417,29 @@ export async function resolveThread(
     options?.onStartingNewThread?.()
     const startedAt = Date.now()
     try {
-      const result = await connection.request(
-        'thread/start',
-        compactRecord({
-          ...(session.model ? { model: session.model } : {}),
-          model_provider: modelProvider,
-          ...(session.serviceTier ? { serviceTier: session.serviceTier } : {}),
-          cwd,
-          approvalPolicy: permissionProfile.approvalPolicy,
-          approvalsReviewer: permissionProfile.approvalsReviewer,
-          sandbox: permissionProfile.sandboxMode,
-          config: threadConfig,
-          historyMode: 'paginated',
-          experimentalRawEvents: false,
-          // Persisted and restored on resume. Besides analytics, Codex surfaces
-          // MCP forms in full-access threads only for user threads (with the
-          // `openai/standard-form-input` client extension).
-          threadSource: 'user',
-        }),
-      )
+      const params = compactRecord({
+        ...(session.model ? { model: session.model } : {}),
+        model_provider: modelProvider,
+        ...(session.serviceTier ? { serviceTier: session.serviceTier } : {}),
+        cwd,
+        approvalPolicy: permissionProfile.approvalPolicy,
+        approvalsReviewer: permissionProfile.approvalsReviewer,
+        sandbox: permissionProfile.sandboxMode,
+        config: threadConfig,
+        historyMode: 'paginated',
+        experimentalRawEvents: false,
+        // Persisted and restored on resume. Besides analytics, Codex surfaces
+        // MCP forms in full-access threads only for user threads (with the
+        // `openai/standard-form-input` client extension).
+        threadSource: 'user',
+      })
+      const account = options?.auth?.accountId
+      const nativeProjectEligible = !providerOverride
+        && (!session.apiProviderId || session.apiProviderId === nativeCodexProvider)
+        && (!account || account === CODEX_CLI_ACCOUNT_ID) && options?.auth?.mode !== 'apiKey'
+      const result = nativeProjectEligible
+        ? await startNativeCodexProjectThread(connection, params, session.superoneSessionId, projectPath)
+        : await connection.request('thread/start', params)
       trace('codex.thread', 'start_response', {
         cwd,
         model: session.model,
@@ -1583,11 +1653,12 @@ export async function prewarmCodexSession(
   handle: AppServerConnectionHandle,
   session: CodexSession,
   cwd: string,
+  auth?: CodexProjectAuth,
 ): Promise<string> {
   const permissionProfile = resolvePermissionProfile(session.permissionPreset)
   const resumableThreadId = session.threadId
   try {
-    const threadId = await resolveThread(handle.connection, session, session.projectPath, cwd, permissionProfile)
+    const threadId = await resolveThread(handle.connection, session, session.projectPath, cwd, permissionProfile, { auth })
     await drainPrewarmNotifications(handle.connection, session)
     return threadId
   } catch (error) {
@@ -1599,7 +1670,7 @@ export async function prewarmCodexSession(
     )
     session.threadId = null
     session.threadReady = false
-    const threadId = await resolveThread(handle.connection, session, session.projectPath, cwd, permissionProfile)
+    const threadId = await resolveThread(handle.connection, session, session.projectPath, cwd, permissionProfile, { auth })
     await drainPrewarmNotifications(handle.connection, session)
     return threadId
   }
@@ -1638,6 +1709,7 @@ export async function streamTurnEvents(
   const turnUsage = new CodexTurnUsageAccumulator()
   let turnCompleted = false
   let pendingTurnError: Error | null = null
+  let retryAttempt = 0
   let lastTurnItemCompletedAt = Date.now()
   let activeCompaction: { turnId: string | null; startedAt: number; preTokens: number } | null = null
   const completedCompactionTurns = new Set<string>()
@@ -2395,8 +2467,16 @@ export async function streamTurnEvents(
 
       case 'error': {
         const willRetry = readBoolean(params.willRetry) ?? false
-        if (willRetry) break
         const message = extractTurnErrorMessage(params)
+        if (willRetry) {
+          retryAttempt += 1
+          callbacks?.onApiRetry?.({
+            attempt: retryAttempt,
+            delayMs: extractCodexRetryDelayMs(params, message),
+            message,
+          })
+          break
+        }
         failCompaction(message)
         const error = codexTurnError(message, params)
         if (callbacks?.hasQueuedMessages?.() === true) {
@@ -2462,6 +2542,8 @@ export async function streamTurnEvents(
         break
     }
   }
+
+  if (session.threadId) await flushNativeCodexThreadProject(connection, session.threadId)
 
   const items = itemOrder
     .map((id) => itemMap.get(id))
@@ -2610,8 +2692,11 @@ export async function runCodexTurn(
 
   const controller = new AbortController()
   session.runningController = controller
+  cancelCodexIdleTimer(session)
 
+  let releaseLimiter: (() => void) | null = null
   try {
+    releaseLimiter = await codexTurnLimiter.acquire(controller.signal)
     const permissionProfile = resolvePermissionProfile(session.permissionPreset)
     const effectiveCwd = resolveCwd(session, projectPath, request.cwd)
 
@@ -2684,10 +2769,12 @@ export async function runCodexTurn(
     }
     throw error
   } finally {
+    releaseLimiter?.()
     rejectPendingApprovals(session, 'Codex run interrupted', { threadId: session.threadId, signal: controller.signal })
     if (session.runningController === controller) {
       session.runningController = null
     }
+    scheduleCodexIdleClose(session)
   }
 }
 
@@ -2769,8 +2856,11 @@ export async function reviewCodexTurn(
 
   const controller = new AbortController()
   session.runningController = controller
+  cancelCodexIdleTimer(session)
 
+  let releaseLimiter: (() => void) | null = null
   try {
+    releaseLimiter = await codexTurnLimiter.acquire(controller.signal)
     const permissionProfile = resolvePermissionProfile(session.permissionPreset)
     const effectiveCwd = resolveCwd(session, projectPath, request.cwd)
 
@@ -2826,10 +2916,12 @@ export async function reviewCodexTurn(
     }
     throw error
   } finally {
+    releaseLimiter?.()
     rejectPendingApprovals(session, 'Codex run interrupted', { threadId: session.threadId, signal: controller.signal })
     if (session.runningController === controller) {
       session.runningController = null
     }
+    scheduleCodexIdleClose(session)
   }
 }
 
@@ -2846,8 +2938,11 @@ export async function compactCodexTurn(
 
   const controller = new AbortController()
   session.runningController = controller
+  cancelCodexIdleTimer(session)
 
+  let releaseLimiter: (() => void) | null = null
   try {
+    releaseLimiter = await codexTurnLimiter.acquire(controller.signal)
     const permissionProfile = resolvePermissionProfile(session.permissionPreset)
     const effectiveCwd = resolveCwd(session, projectPath, request.cwd)
 
@@ -2886,10 +2981,12 @@ export async function compactCodexTurn(
     }
     throw error
   } finally {
+    releaseLimiter?.()
     rejectPendingApprovals(session, 'Codex run interrupted', { threadId: session.threadId, signal: controller.signal })
     if (session.runningController === controller) {
       session.runningController = null
     }
+    scheduleCodexIdleClose(session)
   }
 }
 

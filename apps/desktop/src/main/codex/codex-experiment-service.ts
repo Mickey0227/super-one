@@ -11,7 +11,7 @@ import {
   sanitizeDiscoveredByFamily,
   type ProtocolFamily,
 } from '@superone/shared/platform-registry'
-import { readAccountUsage, readRateLimits, readCodexConfigRequirements, readCodexServerDiagnostics } from '@superone/codex'
+import { readAccountUsage, readCodexConfigDefaults, readCodexConfigRequirements, readCodexServerDiagnostics, readRateLimits } from '@superone/codex'
 import {
   buildCodexAccountEnv,
   compactRecord,
@@ -563,8 +563,41 @@ export class CodexExperimentService {
       } while (cursor)
 
       const mapped = models.map((m) => mapAppServerModel(m))
-      if (!mapped.some((m) => m.isDefault) && mapped[0]) {
+      const configDefaults = readCodexConfigDefaults()
+      const hasConfigDefaultModel = Boolean(configDefaults.model && mapped.some((m) => m.id === configDefaults.model))
+      if (hasConfigDefaultModel) {
+        for (let i = 0; i < mapped.length; i += 1) {
+          const entry = mapped[i]
+          const isTarget = entry.id === configDefaults.model
+          if (entry.isDefault !== isTarget) {
+            mapped[i] = { ...entry, isDefault: isTarget }
+          }
+        }
+      } else if (!mapped.some((m) => m.isDefault) && mapped[0]) {
         mapped[0] = { ...mapped[0], isDefault: true }
+      }
+      if (configDefaults.reasoningEffort || configDefaults.serviceTier) {
+        for (let i = 0; i < mapped.length; i += 1) {
+          const entry = mapped[i]
+          if (!entry.isDefault) continue
+          const supportedEfforts = entry.supportedReasoningEfforts?.map((e) => e.value) ?? []
+          const nextEffort = configDefaults.reasoningEffort && supportedEfforts.includes(configDefaults.reasoningEffort as NonNullable<ModelOption['defaultReasoningEffort']>)
+            ? (configDefaults.reasoningEffort as ModelOption['defaultReasoningEffort'])
+            : entry.defaultReasoningEffort
+          const supportedTiers = entry.serviceTiers?.map((t) => t.id) ?? []
+          const fastTierId = entry.serviceTiers?.find((t) => t.id === 'fast' || t.id === 'priority')?.id
+          const requestedTier = configDefaults.serviceTier === 'fast' && fastTierId && !supportedTiers.includes('fast')
+            ? fastTierId
+            : configDefaults.serviceTier
+          const nextTier = requestedTier && (supportedTiers.length === 0 || supportedTiers.includes(requestedTier))
+            ? requestedTier
+            : entry.defaultServiceTier
+          mapped[i] = {
+            ...entry,
+            ...(nextEffort ? { defaultReasoningEffort: nextEffort } : {}),
+            ...(nextTier ? { defaultServiceTier: nextTier } : {}),
+          }
+        }
       }
       log.info('[codex] listModels: app-server models=%s', JSON.stringify(mapped))
       return mapped

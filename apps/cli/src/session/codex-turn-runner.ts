@@ -26,9 +26,12 @@ import { nodeCodexAccountStore } from './codex-accounts'
 
 import { existsSync } from 'node:fs'
 import {
+  createCodexConcurrencyLimiter,
   ensureCodexThread,
   openCodexAppServer,
   readCodexMcpToolsError,
+  resolveCodexIdleTimeoutMs,
+  resolveCodexMaxConcurrentTurns,
   runCodexAppServerTurn,
   steerCodexAppServerTurn,
   type CodexAppServerHandle,
@@ -89,6 +92,8 @@ export interface NodeCodexRunnerOptions {
   homeDir?: string
   codexHome?: string
   resolveBotTools?: NodeClaudeRunnerOptions['resolveBotTools']
+  idleTimeoutMs?: number
+  maxConcurrentTurns?: number
 }
 
 /** Production multi-dispatch options (Codex Stage 4 + Claude Stage 5-E + ACP/OpenCode). */
@@ -179,6 +184,7 @@ interface LiveCodexConnection {
   chain: Promise<unknown>
   busyCount: number
   lastActivityAt: number
+  idleTimer: ReturnType<typeof setTimeout> | null
   onElicitation?: Parameters<TurnRunner>[0]['onElicitation']
   onPermissionResponse?: Parameters<TurnRunner>[0]['onPermissionResponse']
   approvalRootThreadId?: string | null
@@ -221,14 +227,39 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
   const simulatedCodex = createSimulatedCodexRunner()
   /** SuperOne sessionId → long-lived app-server handle (steer requires this). */
   const liveBySession = new Map<string, LiveCodexConnection>()
+  const idleTimeoutMs = opts.idleTimeoutMs ?? resolveCodexIdleTimeoutMs()
+  const turnLimiter = createCodexConcurrencyLimiter(
+    opts.maxConcurrentTurns ?? resolveCodexMaxConcurrentTurns(),
+  )
+
+  const cancelIdleTimer = (live: LiveCodexConnection | undefined) => {
+    if (live?.idleTimer) {
+      clearTimeout(live.idleTimer)
+      live.idleTimer = null
+    }
+  }
 
   const disposeLive = async (sessionId: string) => {
     const live = liveBySession.get(sessionId)
     if (!live) return
+    cancelIdleTimer(live)
     live.promptPrediction.invalidate()
     liveBySession.delete(sessionId)
     cancelCodexMcpAppInvocations(live.client)
     await live.client.close().catch(() => {})
+  }
+
+  const scheduleIdleTimer = (sessionId: string) => {
+    const live = liveBySession.get(sessionId)
+    if (!live || idleTimeoutMs <= 0) return
+    cancelIdleTimer(live)
+    if (live.busyCount > 0 || live.voiceActive) return
+    live.idleTimer = setTimeout(() => {
+      const current = liveBySession.get(sessionId)
+      if (!current || current.busyCount > 0 || current.voiceActive) return
+      void disposeLive(sessionId)
+    }, idleTimeoutMs)
+    live.idleTimer.unref?.()
   }
 
   const openLive = async (
@@ -243,6 +274,7 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
     const existing = liveBySession.get(sessionId)
     if (existing && existing.cwd === cwd && existing.providerEnvKey === providerEnvKey
       && (!permissionHandler || existing.nativeApprovalEnabled)) {
+      cancelIdleTimer(existing)
       if (permissionHandler) existing.onPermissionResponse = permissionHandler
       existing.customModelProvider = customModelProvider
       return existing
@@ -302,7 +334,7 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
         live.busyCount += 1
         const pending = handle()
         try { return await pending }
-        finally { live.busyCount = Math.max(0, live.busyCount - 1); live.lastActivityAt = Date.now() }
+        finally { live.busyCount = Math.max(0, live.busyCount - 1); live.lastActivityAt = Date.now(); scheduleIdleTimer(sessionId) }
       } } : {}),
       onServerRequest: async (request, signal) => {
         const live = liveBySession.get(sessionId)
@@ -337,6 +369,7 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
       onPermissionResponse: providerPermission,
       busyCount: 0,
       lastActivityAt: Date.now(),
+      idleTimer: null,
       promptPrediction,
       planMode: false,
       customModelProvider,
@@ -518,7 +551,9 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
         input.onInputAccepted?.()
       }
 
+      let releaseLimiter: (() => void) | null = null
       try {
+        releaseLimiter = await turnLimiter.acquire(input.signal)
         const modeName = readCodexCollaborationModeName(input.collaborationMode)
         if (modeName) conn.planMode = modeName === 'plan'
         // Always ensure the server-side thread on a fresh connection (or when
@@ -550,7 +585,9 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
             permissionPreset: input.session.permissionPreset,
             model: input.model && input.model.trim() ? input.model.trim() : undefined,
             reasoningEffort,
-            serviceTier: input.serviceTier,
+            serviceTier: typeof input.serviceTier === 'string'
+              ? (input.serviceTier.trim() || undefined)
+              : input.serviceTier,
             collaborationMode: input.collaborationMode,
             messageId: input.messageId,
             clientMessageId: input.clientMessageId,
@@ -613,6 +650,7 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
         }
         throw err
       } finally {
+        releaseLimiter?.()
         conn.activeTurn = null
         input.signal.removeEventListener('abort', abortApprovals)
         interactionAbort.abort()
@@ -626,6 +664,7 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
     const tracked = next.finally(() => {
       live.busyCount = Math.max(0, live.busyCount - 1)
       live.lastActivityAt = Date.now()
+      scheduleIdleTimer(sessionId)
     })
     live.chain = tracked.then(
       () => undefined,
@@ -659,7 +698,7 @@ export function createNodeCodexTurnRunner(opts: NodeCodexRunnerOptions): TurnRun
       if (!permission) return { action: 'cancel', content: null, _meta: null }
       live.busyCount += 1
       try { return { ...await host.onElicitation({ ...permission, interactionId: permission.requestId, kind: 'permission', createdAt: Date.now() }, signal) } }
-      finally { live.busyCount = Math.max(0, live.busyCount - 1); live.lastActivityAt = Date.now() }
+      finally { live.busyCount = Math.max(0, live.busyCount - 1); live.lastActivityAt = Date.now(); scheduleIdleTimer(sessionId) }
     })
   }
   runner.interruptSession = sessionId => {

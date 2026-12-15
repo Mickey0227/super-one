@@ -1,10 +1,10 @@
 # Codex API surface
 
-Ledger version: `0.173.0` · Check: `bun scripts/harness-api-inventory.ts codex`
+Ledger version: `0.177.1` · Check: `bun scripts/harness-api-inventory.ts codex`
 
 Inventoried from the pinned npm binary, with and without `--experimental`. The
 checker covers RPC method names; field-level changes and feature flags are
-reviewed in [the upgrade record](upgrades/0.173.0.md). A notification appearing
+reviewed in [the upgrade record](upgrades/0.177.1.md). A notification appearing
 in the stable generated schema does not make its underlying feature stable.
 
 Statuses describe actual SuperOne integration, not every upstream field. `used`
@@ -115,14 +115,14 @@ voices still come from
 | `thread/items/list` | unused | No client call or dedicated handler. | — |
 | `thread/list` | unused | No client call or dedicated handler. | — |
 | `thread/loaded/list` | unused | No client call or dedicated handler. | — |
-| `thread/metadata/update` | unused | No client call or dedicated handler. | — |
+| `thread/metadata/update` | used | Assigns a new project-group thread when registration completes after thread start. | `apps/desktop/src/main/project-groups/native-codex-projects.ts` |
 | `thread/name/set` | unused | No client call or dedicated handler. | — |
 | `thread/read` | used | Calls the app-server RPC. | `apps/desktop/src/main/codex/codex-turn.ts` |
 | `thread/resume` | partial | Resumes model/effort/tier; preserves the stored identity on failure instead of starting blank. Node persists the identity before turn input. `collaborationMode` is read so a restored plan thread is not sampled. `disabledPluginIds` stays unused. | `packages/codex/src/app-server-client.ts`, `apps/cli/src/session/codex-turn-runner.ts`, `apps/desktop/src/main/codex/codex-turn.ts` |
 | `thread/revert` | used | Conversation rewind on the desktop session and the node. `beforeTurnId` is exclusive. | `apps/desktop/src/main/session/backends/codex-backend.ts`, `apps/cli/src/session/codex-turn-runner.ts`, `apps/cli/src/session/node-rewind.ts` |
 | `thread/section/move` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
 | `thread/shellCommand` | unused | No client call or dedicated handler. | — |
-| `thread/start` | used | Calls the app-server RPC. | `packages/codex/src/app-server-client.ts`, `apps/desktop/src/main/codex/codex-turn.ts` |
+| `thread/start` | used | Sends the experimental `projectId` for a new project-group thread when the native project is registered and the thread uses the default Codex account. | `packages/codex/src/app-server-client.ts`, `apps/desktop/src/main/codex/codex-turn.ts` |
 | `thread/turns/list` | partial | Legacy fork boundary lookup, and the newest turn for a prompt-suggestion catch-up (`sortDirection: desc`, `itemsView: notLoaded`, `limit: 1`). General native history paging remains unused. | `packages/codex/src/fork-thread.ts`, `packages/codex/src/prompt-sample.ts` |
 | `thread/unarchive` | unused | No client call or dedicated handler. | — |
 | `thread/unsubscribe` | used | Calls the app-server RPC. | `apps/desktop/src/main/codex/codex-turn.ts` |
@@ -163,13 +163,13 @@ voices still come from
 | `process/resizePty` | unused | No client call or dedicated handler. | — |
 | `process/spawn` | unused | No client call or dedicated handler. | — |
 | `process/writeStdin` | unused | No client call or dedicated handler. | — |
-| `project/create` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
+| `project/create` | used | Registers a local project group with the default signed-in Codex CLI account using a stable, path-derived idempotency key. | `apps/desktop/src/main/project-groups/native-codex-projects.ts` |
 | `project/delete` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
 | `project/import` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
-| `project/list` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
-| `project/move` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
+| `project/list` | used | Pages through the default CLI account's project catalog and compares normalized local roots. | `apps/desktop/src/main/project-groups/native-codex-projects.ts` |
+| `project/move` | n/a | Only reorders the app-server catalog; the Desktop sidebar order comes from the client's own atoms, so SuperOne leaves the user's project order untouched. | — |
 | `project/read` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
-| `project/update` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
+| `project/update` | used | Rewrites a single root recorded with the `\\?\` verbatim prefix to the plain spelling Desktop stores. Failures are logged and the catalog entry is kept. | `apps/desktop/src/main/project-groups/native-codex-projects.ts` |
 | `remoteControl/client/list` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
 | `remoteControl/client/revoke` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |
 | `remoteControl/disable` | n/a | SuperOne owns projects, remote hosts, sidebar sections and filesystem operations. | — |

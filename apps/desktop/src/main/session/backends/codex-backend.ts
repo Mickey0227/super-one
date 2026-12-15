@@ -99,6 +99,7 @@ export interface CodexRunStreamCallbacksDeps {
   onCompactionStarted?: (trigger: 'manual' | 'auto') => void
   onCompactionCompleted?: (info: { trigger: 'manual' | 'auto'; preTokens: number; postTokens?: number; durationMs?: number }) => void
   onCompactionFailed?: (error: string) => void
+  onApiRetry?: CodexRunStreamCallbacks['onApiRetry']
   onPermissionRequest?: (request: PermissionRequest) => void
   onAskUserQuestion?: (request: AskUserQuestionRequest) => void
   onQueuedMessageConsumed?: (clientMessageId: string) => void
@@ -491,7 +492,7 @@ export class CodexBackend implements SessionBackend {
       opts.systemPromptAppend,
     )
     try {
-      const threadId = await prewarmCodexSession(handle, warmSession, warm.cwd)
+      const threadId = await prewarmCodexSession(handle, warmSession, warm.cwd, auth)
       log.info('[CodexBackend] prewarm ready project=%s thread=%s durMs=%d', opts.projectPath, threadId, Date.now() - startedAt)
       trace('codex.prewarm', 'ready', {
         projectPath: opts.projectPath,
@@ -1403,7 +1404,8 @@ export class CodexBackend implements SessionBackend {
     if (!session?.connectionHandle) return null
     if (!session.threadId || !session.threadReady) {
       const cwd = session.effectiveCwd || this.startOpts.cwd || this.startOpts.projectPath
-      const threadId = await prewarmCodexSession(session.connectionHandle, session, cwd)
+      const auth = this.service.getProjectAuth(this.startOpts.projectPath, session.apiProviderId)
+      const threadId = await prewarmCodexSession(session.connectionHandle, session, cwd, auth)
       session.threadId = threadId
       session.threadReady = true
     }
@@ -2094,6 +2096,15 @@ export class CodexBackend implements SessionBackend {
       },
       onCompactionFailed: (error) => {
         this.emit({ type: 'status_indicator', indicator: null, compactResult: 'failed', compactError: error })
+      },
+      onApiRetry: (info) => {
+        this.emit({
+          type: 'api_retry',
+          attempt: info.attempt,
+          delayMs: info.delayMs,
+          message: info.message,
+          phase: 'retrying',
+        })
       },
       onInteractionResolved: event => this.emit(event),
       onPermissionRequest: (request) => {
