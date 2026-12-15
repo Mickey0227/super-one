@@ -1,8 +1,8 @@
 import { listProjectAutomations, deleteProjectAutomation, runProjectAutomation, onProjectAutomationsChanged } from '@/lib/automation-client'
-import { memo, useMemo, useState, useEffect, useCallback, useRef, type RefObject } from 'react'
+import { lazy, memo, Suspense, useMemo, useState, useEffect, useCallback, useRef, type RefObject } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from 'react-i18next'
-import { CalendarClock, ChevronRight, CircleCheck, Folder, FolderOpen, FolderX, Loader2, Pencil, Play, Search, SquarePen, Trash2 } from 'lucide-react'
+import { CalendarClock, ChevronRight, CircleCheck, Folder, FolderOpen, FolderX, Loader2, MessageSquarePlus, Pencil, Play, Search, SquarePen, Trash2 } from 'lucide-react'
 import { IconButton } from '@superone/ui/components/ui/icon-button'
 import { AdaptiveContextMenu } from '@/components/AdaptiveContextMenu'
 import type { AdaptiveMenuEntry } from '@/lib/native-context-menu'
@@ -33,6 +33,11 @@ import { foldProjectSettled } from './sidebar-section-collapse'
 import { recordSidebarFocusClick, shouldAllowSidebarFocusDoubleClick } from './sidebar-double-click'
 import { focusProject } from '@/stores/sidebar-focus'
 import { useGlobalSearchStore } from '@/stores/global-search'
+import { useAppStore } from '@/stores/app'
+import { useDesktopProjectGroupsApi } from '@/lib/project-groups/use-project-groups'
+import { ProjectGroupSidebarList } from '../project-groups/ProjectGroupSidebarList'
+
+const ProjectGroupEditorDialog = lazy(() => import('../project-groups/ProjectGroupEditorDialog').then((module) => ({ default: module.ProjectGroupEditorDialog })))
 
 const EMPTY_SETTLED_SESSIONS: PinnedSessionEntry[] = []
 
@@ -627,6 +632,9 @@ export const ProjectSidebarRow = memo(function ProjectSidebarRow({
 
   const hostPath = projectHostPath(folder.path)
   const remoteProject = parseRemoteProjectKey(folder.path)
+  const desktopGroups = useDesktopProjectGroupsApi()
+  const groupApi = !remoteProject && !folder.missing && !offline ? desktopGroups : undefined
+  const [creatingGroup, setCreatingGroup] = useState(false)
   const canOpenFolders = !folder.missing && !remoteProject
   const hoverFolders = useMemo(() => {
     const listed = projectHoverFolders(hostPath, folder.extraDirs)
@@ -644,6 +652,7 @@ export const ProjectSidebarRow = memo(function ProjectSidebarRow({
           // History opens the session list. A disconnected environment has no list to open.
           ...(!offline
             ? [
+                ...(groupApi ? [{ kind: 'item' as const, id: 'new-project-group', label: t('projectGroups.create'), icon: MessageSquarePlus, onSelect: () => setCreatingGroup(true) }] : []),
                 { kind: 'item' as const, id: 'history', label: t('sidebar.contextMenu.sessionHistory'), icon: Search, onSelect: openHistory },
                 ...(onSettleAllIdleSessions
                   ? [{ kind: 'item' as const, id: 'settle-all-idle', label: t('sidebar.contextMenu.settleAllIdleSessions'), icon: CircleCheck, onSelect: () => onSettleAllIdleSessions(folder.path) }]
@@ -752,6 +761,10 @@ export const ProjectSidebarRow = memo(function ProjectSidebarRow({
                 >
                   <SquarePen />
                 </IconButton>
+                {groupApi && <IconButton size="sm" variant="nested" aria-label={t('projectGroups.create')} onClick={(event) => {
+                  event.stopPropagation()
+                  setCreatingGroup(true)
+                }}><MessageSquarePlus /></IconButton>}
               </div>
             )}
           </div>
@@ -762,6 +775,7 @@ export const ProjectSidebarRow = memo(function ProjectSidebarRow({
       {/* Everything under the project header sits one step in. A merged repository indents its own children. */}
       <div className={cn(!sessionsOnly && 'pl-1', fill && 'flex h-full min-h-0 flex-col')}>
         <SidebarHeightMorph morphKey={`${open}:${historyMode}`} fill={fill} className={cn(fill && 'h-full')}>
+        {open && !historyMode && groupApi && <ProjectGroupSidebarList path={folder.path} api={groupApi} />}
         {!sessionsOnly && open && projectAutomations.length > 0 && (
           <div className="overflow-hidden">
             <button
@@ -943,6 +957,15 @@ export const ProjectSidebarRow = memo(function ProjectSidebarRow({
         projectPath={folder.path}
         onSaved={refreshAutomations}
       />
+      {creatingGroup && groupApi && <Suspense fallback={null}>
+        <ProjectGroupEditorDialog project={folder} api={groupApi}
+          projects={useAppStore.getState().recentFolders.filter((item) => !item.missing && !parseRemoteProjectKey(item.path))}
+          onClose={() => setCreatingGroup(false)} onSaved={(group) => {
+            setCreatingGroup(false)
+            if (group.projectPath === folder.path && !open) onToggleExpand(folder.path)
+            useAppStore.getState().setOpenProjectGroupId(group.id)
+          }} />
+      </Suspense>}
     </div>
   )
 })

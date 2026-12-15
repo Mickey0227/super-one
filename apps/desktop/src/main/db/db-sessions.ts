@@ -459,6 +459,9 @@ export interface StoredSessionState {
   selectedModel: string | null
   selectedEffort: EffortLevel | null
   codexServiceTier: string | null
+  permissionMode?: import('@superone/shared/agent-types').PermissionMode | null
+  sandboxMode?: import('@superone/shared/agent-types').SandboxMode | null
+  codexPermissionPreset?: import('@superone/shared/agent-types').CodexPermissionPreset | null
   title: string | null
   remoteController: SessionRemoteControllerInfo | null
 }
@@ -482,12 +485,12 @@ export function loadStoredSessionState(sessionId: string): StoredSessionState | 
   const session = db.prepare(`
     SELECT title, total_cost_usd, context_tokens, is_worktree, git_branch, worktree_path,
       provider, provider_id, provider_session_id, api_provider_id, acp_agent_id,
-      selected_model, selected_effort, codex_service_tier, remote_controller_json,
+      selected_model, selected_effort, codex_service_tier, permission_mode, sandbox_mode, codex_permission_preset, remote_controller_json,
       (SELECT parent_session_id FROM session_collaboration_grants
         WHERE child_session_id = sessions.id AND COALESCE(kind, 'spawn') = 'spawn') AS parent_session_id,
       (SELECT to_session_id FROM session_continuations WHERE from_session_id = sessions.id) AS continued_in
     FROM sessions WHERE id = ?
-  `).get(sessionId) as (DbSession & { is_worktree: number | null; git_branch: string | null; worktree_path: string | null; provider: string | null; provider_id: string | null; provider_session_id: string | null; parent_session_id: string | null; continued_in: string | null; api_provider_id: string | null; acp_agent_id: string | null; selected_model: string | null; selected_effort: string | null; codex_service_tier: string | null; remote_controller_json: string | null }) | undefined
+  `).get(sessionId) as (DbSession & { is_worktree: number | null; git_branch: string | null; worktree_path: string | null; provider: string | null; provider_id: string | null; provider_session_id: string | null; parent_session_id: string | null; continued_in: string | null; api_provider_id: string | null; acp_agent_id: string | null; selected_model: string | null; selected_effort: string | null; codex_service_tier: string | null; permission_mode?: string | null; sandbox_mode?: string | null; codex_permission_preset?: string | null; remote_controller_json: string | null }) | undefined
 
   if (!session) return null
 
@@ -507,6 +510,9 @@ export function loadStoredSessionState(sessionId: string): StoredSessionState | 
     selectedModel: storedSelectedModel(provider, session.selected_model),
     selectedEffort: (session.selected_effort as EffortLevel | null) ?? null,
     codexServiceTier: session.codex_service_tier ?? null,
+    permissionMode: (session.permission_mode as import('@superone/shared/agent-types').PermissionMode | null) ?? null,
+    sandboxMode: (session.sandbox_mode as import('@superone/shared/agent-types').SandboxMode | null) ?? null,
+    codexPermissionPreset: (session.codex_permission_preset as import('@superone/shared/agent-types').CodexPermissionPreset | null) ?? null,
     title: session.title ?? null,
     remoteController: remoteControllerInfo(session.remote_controller_json),
   }

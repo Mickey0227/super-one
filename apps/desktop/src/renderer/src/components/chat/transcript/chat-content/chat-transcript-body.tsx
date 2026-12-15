@@ -116,6 +116,7 @@ export interface ChatTranscriptBodyProps {
   displayLastAssistantMessageId?: string | null
   retryTargetMessageId?: string
   onRetry: () => void
+  onSwitchModelRetry?: { label: string; onClick: () => void }
   queuedMessages: ChatMessageModel[]
   canStartCodexQueue: boolean
   canSteerQueue: boolean
@@ -158,6 +159,7 @@ export function ChatTranscriptBody({
   displayLastAssistantMessageId,
   retryTargetMessageId,
   onRetry,
+  onSwitchModelRetry,
   queuedMessages,
   canStartCodexQueue,
   canSteerQueue,
@@ -248,6 +250,7 @@ export function ChatTranscriptBody({
       retryTargetMessageId,
       apiRetry,
       onRetry,
+      onSwitchModelRetry,
       footerNoticePlan,
       compactError,
       dismissCompactError,
@@ -273,6 +276,7 @@ export function ChatTranscriptBody({
       retryTargetMessageId,
       apiRetry,
       onRetry,
+      onSwitchModelRetry,
       footerNoticePlan,
       compactError,
       dismissCompactError,

@@ -2,8 +2,13 @@ import { app } from 'electron'
 import { query, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { CLAUDE_CLI_DEFAULT_MODEL_ID, CLAUDE_METADATA_PROBE_PROMPT, mapClaudeModelCatalog, providerSettingsEnv } from '@superone/claude'
 import { readTerminalSlashCommandsFromInitMessage, sdkSlashCommands } from '@superone/shared/slash-commands'
-import type { ClaudeResources, CodexResources, HarnessId, ModelOption } from '@superone/shared/agent-types'
+import { acpAgentIdForHarness, isAcpProtocolHarness } from '@superone/shared/acp-brand'
+import { acpEffortOptionsForModel, acpModeCatalog } from '@superone/shared/harness/acp-mode-catalog'
+import type { ClaudeResources, CodexResources, EffortLevel, HarnessId, ModelOption } from '@superone/shared/agent-types'
 import log from '../logger'
+import { deriveSessionCatalog } from '../acp/acp-config'
+import { readAcpHarnessResources } from '../acp/acp-model-cache'
+import { listDeepseekModels } from '../deepseek/deepseek-models'
 import { discoverUserSkills, discoverUserCommands, discoverUserAgents, discoverCodexUserPrompts } from '../agent/discover-resources'
 import { claudeAccountStore } from '../claude/claude-account-store'
 import { claudeAccountConfig } from '../claude/claude-account-service'
@@ -34,8 +39,25 @@ export interface HarnessCatalog {
   listModels(harnessId: string, apiProviderId: string | null): Promise<ModelOption[]>
 }
 
-/** Harnesses whose models come from their cache row; ACP lists agents, not models. */
-const CACHED_MODEL_HARNESSES = new Set<string>(['opencode', 'cursor', 'dsh'] satisfies Exclude<HarnessId, 'acp-grok' | 'acp-antigravity'>[])
+/** Harnesses whose models come from their cache row; ACP and DeepSeek have their own catalogs. */
+const CACHED_MODEL_HARNESSES = new Set<string>(['opencode', 'cursor'])
+
+function listCachedAcpModels(harnessId: 'acp-grok' | 'acp-antigravity'): ModelOption[] {
+  const cached = readAcpHarnessResources(harnessId)
+  const agentCatalog = cached?.configByAgentId?.[acpAgentIdForHarness(harnessId)]
+  const sessionCatalog = agentCatalog ? deriveSessionCatalog(agentCatalog) : null
+  const models = sessionCatalog?.models ?? []
+  if (models.length === 0) return []
+  const fallbackEfforts = acpModeCatalog(sessionCatalog).efforts
+  return models.map((model) => {
+    const efforts = acpEffortOptionsForModel(models, model.id, fallbackEfforts).map(
+      (option) => option.value as EffortLevel,
+    )
+    return efforts.length > 0
+      ? { ...model, supportsEffort: true, supportedEffortLevels: efforts }
+      : { ...model, supportsEffort: false, supportedEffortLevels: [] }
+  })
+}
 
 export function createHarnessCatalog(codex: CodexExperimentService): HarnessCatalog {
   /** Codex catalog cache key: the runtime binary plus the provider/auth it serves. */
@@ -224,6 +246,8 @@ export function createHarnessCatalog(codex: CodexExperimentService): HarnessCata
     async listModels(harnessId, apiProviderId) {
       if (harnessId === 'claude') return (await catalog.connectClaude(false, apiProviderId)).models
       if (harnessId === 'codex') return catalog.listCodexModels(app.getPath('userData'), apiProviderId)
+      if (harnessId === 'dsh') return listDeepseekModels(apiProviderId)
+      if (isAcpProtocolHarness(harnessId)) return listCachedAcpModels(harnessId)
       return CACHED_MODEL_HARNESSES.has(harnessId) ? cachedHarnessModels(harnessId as Exclude<HarnessId, 'acp-grok' | 'acp-antigravity'>) : []
     },
   }

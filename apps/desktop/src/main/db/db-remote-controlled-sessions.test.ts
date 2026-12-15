@@ -28,6 +28,7 @@ beforeEach(() => {
       remote_controller_json TEXT, seen_completed_message_id TEXT,
       total_cost_usd REAL, context_tokens INTEGER, is_worktree INTEGER, git_branch TEXT, api_provider_id TEXT,
       acp_agent_id TEXT, selected_model TEXT, selected_effort TEXT, codex_service_tier TEXT,
+      permission_mode TEXT, sandbox_mode TEXT, codex_permission_preset TEXT,
       bot_id TEXT, bot_role TEXT, bot_control TEXT
     );
     CREATE TABLE session_collaboration_grants (

@@ -34,6 +34,7 @@ import { ensureScheduledSendsSchema } from './db-scheduled-sends'
 import { ensureSessionTurnDiffsSchema } from '../review/turn-diff-repo'
 import { ensureBotsSchema } from './db-bots'
 import { ensureBotRoomsSchema } from './db-bot-rooms'
+import { ensureProjectGroupsSchema } from './db-project-groups'
 import { ensureBotSecretsSchema } from '../bots/bot-secrets'
 import { ensureSearchIndexSchema } from './db-search-index'
 import { encryptSecretIfAvailable } from '../crypto/secret-store'
@@ -47,7 +48,7 @@ import log from '../logger'
  * every launch); it decides when a pre-migration snapshot is taken and lets a
  * build recognise a database written by a newer build.
  */
-export const SCHEMA_VERSION = 31
+export const SCHEMA_VERSION = 32
 
 /**
  * The oldest schema revision that can still read this database.
@@ -606,6 +607,15 @@ function applyMigrations(db: Database.Database): void {
   if (!sessionColsPostRebuild.some((c) => c.name === 'codex_service_tier')) {
     db.exec('ALTER TABLE sessions ADD COLUMN codex_service_tier TEXT')
   }
+  if (!sessionColsPostRebuild.some((c) => c.name === 'permission_mode')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN permission_mode TEXT')
+  }
+  if (!sessionColsPostRebuild.some((c) => c.name === 'sandbox_mode')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN sandbox_mode TEXT')
+  }
+  if (!sessionColsPostRebuild.some((c) => c.name === 'codex_permission_preset')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN codex_permission_preset TEXT')
+  }
   // Set on sessions another device started through the node surface (the
   // controller's identity and launch settings); null for local sessions.
   if (!sessionColsPostRebuild.some((c) => c.name === 'remote_controller_json')) {
@@ -762,6 +772,7 @@ function applyMigrations(db: Database.Database): void {
   // Bots (docs/features/bots.md); DDL owned by the module.
   ensureBotsSchema(db)
   ensureBotRoomsSchema(db)
+  ensureProjectGroupsSchema(db)
   ensureBotSecretsSchema(db)
   ensureSearchIndexSchema(db)
   ensureSettledSessions(db)

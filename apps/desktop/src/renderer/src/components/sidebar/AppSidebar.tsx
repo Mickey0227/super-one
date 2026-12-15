@@ -139,6 +139,8 @@ const DefaultAppSidebar = memo(function DefaultAppSidebar() {
   const bots = useBots(experimentalBotsEnabled)
   const rooms = useRooms(experimentalBotsEnabled)
   const openRoomId = useAppStore((s) => s.openRoomId)
+/** A project-group pane replaces the transcript, so no session row is the one on screen. */
+const openProjectGroupId = useAppStore((s) => s.openProjectGroupId)
   const isMac = window.app.platform === 'darwin'
   const localHostLabel = isMac ? t('sidebar.thisMac') : t('sidebar.thisPc')
   const switchSession = useChatStore((s) => s.switchSession)
@@ -421,6 +423,7 @@ const DefaultAppSidebar = memo(function DefaultAppSidebar() {
   ) => {
     // Opening a session leaves any bot room that was drawn over the chat.
     useAppStore.getState().setOpenRoomId?.(null)
+    useAppStore.getState().setOpenProjectGroupId?.(null)
     if (useMosaicStore.getState().focusOrReplaceFocused(folderPath, sessionId)) return
     const ps = useChatStore.getState().projectSessions[folderPath]
     const currentSid = ps?._activeSessionId
@@ -809,6 +812,7 @@ const DefaultAppSidebar = memo(function DefaultAppSidebar() {
   ])
 
   const switchWorkspace = useCallback(async (next: SidebarWorkspace) => {
+    useAppStore.getState().setOpenProjectGroupId?.(null)
     if (next === 'bots') {
       if (bots.length === 0) return
       setCustomSidebarTab(null)
@@ -926,7 +930,7 @@ const DefaultAppSidebar = memo(function DefaultAppSidebar() {
                   <PinnedSessionRow
                     key={s.sessionId}
                     session={s}
-                    isActive={currentFolder === s.folderPath && currentActiveSid === s.sessionId}
+                    isActive={!openProjectGroupId && currentFolder === s.folderPath && currentActiveSid === s.sessionId}
                     status={pinStatus}
                     isUnseen={pinUnseenFlag === '1'}
                     opening={openingSession?.folderPath === s.folderPath && openingSession.sessionId === s.sessionId}

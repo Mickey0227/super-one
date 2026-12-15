@@ -99,6 +99,23 @@ The renderer reaches bots through `window.app.bots` (`BOT_CHANNELS`, desktop UI
 only, never node RPC). Keep bot homes and bot sessions out of project lists
 with `notBotOwnedSql`.
 
+### Project groups
+
+Project groups are local desktop conversations addressed through
+`window.app.projectGroups`. Their SQLite log and per-member cursors live in
+`db/db-project-groups.ts`. Membership references ordinary project sessions, so
+deleting a group cascades through its own data and leaves the sessions intact.
+The floor sends mentions and manual sync through the normal session turn path.
+Serial groups share a project-level execution gate, and the same session can
+take only one group turn at a time. Manual sync records a transcript in the
+member session and suppresses its reply in the group.
+
+Native imports retain the provider's session identity. Codex and Antigravity
+use their CLI accounts. DeepSeek mirrors its generation log into the desktop
+persistence root, refreshes at turn start, and uses the native writer's lease
+for atomic writeback. When the native and local logs diverge, the mirror
+preserves both copies and reports the conflict in the desktop log.
+
 ### Renderer session client
 
 `lib/session-client.ts` owns session routing; `lib/session-list-ops.ts` owns

@@ -18,6 +18,7 @@ type SetupAdvice = {
 }
 
 export type Messages = {
+  projectGroups: Record<ProjectGroupMessageKey, string>
   mediaComposer: typeof mediaComposerEn
   meshDevices: MeshDevicesMessages
   grokAuth: {
@@ -5050,6 +5051,8 @@ export type Messages = {
       exhausted: string
       failed: string
       tryAgain: string
+      overloadedHint: string
+      switchModelRetry: string
     }
     messageTime: {
       today: string
@@ -6508,7 +6511,43 @@ export type Messages = {
   }
 }
 
+const projectGroups = {
+  create: 'New Project Group', edit: 'Edit Project Group', project: 'Project', name: 'Group Name',
+  mode: 'Execution Mode', serial: 'Serial', parallel: 'Parallel', limit: 'Agent Turn Limit',
+  limitReached: 'The group reached its agent turn limit. Post a message to start another round.',
+  members: 'Members', existing: 'Existing Session', native: 'Import Native Session', new: 'New Session',
+  add: 'Add Member', remove: 'Remove {{name}}', memberName: 'Member Name', memberSource: 'Member Source', choose: 'Choose a Session',
+  harness: 'Harness', discover: 'Find Sessions', noNative: 'No matching native sessions found.',
+  empty: 'No messages yet.', composerPlaceholder: 'Message the group. Mention a member or use @all.', sync: 'Sync', syncMember: 'Sync {{name}}',
+  delete: 'Delete Group', deletePrompt: 'Delete this group and its chat history?',
+  compact: 'Compact Context', compacting: 'Compacting…',
+  compacted: 'Compacted',
+  compactingWith: 'Summarizing with {{name}}…',
+  compactStatusBadge: 'Compacted #{{count}}',
+  compactDialogTitle: 'Compact Group Context',
+  compactDialogDescription: 'Choose a member to generate a structured AI summary in a temporary hidden session (will not affect their 1v1 chat), or use fast zero-token local compaction.',
+  compactLocalOption: 'Fast Local Compact (0 Token)',
+  compactLocalHint: 'Deterministic local clipping, instant and offline',
+  compactMemberHint: 'AI summary using this member’s model (falls back to local on error)',
+  compactSummaryTitle: 'Group Context Summary',
+  compactSummarySubtitle: 'Compacted through message #{{count}}. New messages continue from here.',
+  compactDoneAgent: 'Compacted {{count}} messages (summarized by {{name}}).',
+  compactDoneLocal: 'Compacted {{count}} messages (local compact).',
+  compactDoneFallback: '{{name}} summary failed ({{reason}}). Fell back to local compact ({{count}} messages).',
+  compactCopySummary: 'Copy Summary',
+  compactCopied: 'Copied',
+  compactAnchor: 'Compacted first {{count}} messages into context summary',
+  showCompactSummary: 'View summary', hideCompactSummary: 'Hide summary',
+  modelFor: '{{name}} Model', effortFor: '{{name}} Reasoning Effort', modelDefault: 'Default Model', effortDefault: 'Default Effort',
+  modelUnavailable: 'No Models',
+  writebackDeferred: 'Another DSH window is holding {{names}} open, so this turn is saved here. It is written to the DSH session once that window closes or switches away.',
+  unavailable: 'This project group is unavailable.', loadFailed: 'Could not load the project group.',
+} as const
+
+type ProjectGroupMessageKey = keyof typeof projectGroups
+
 export const en: Messages = {
+  projectGroups,
   mediaComposer: mediaComposerEn,
   meshDevices: meshDevicesEn,
   grokAuth: {
@@ -11638,6 +11677,8 @@ export const en: Messages = {
       exhausted: 'API retries exhausted',
       failed: 'API request failed',
       tryAgain: 'Try Again',
+      overloadedHint: 'Model overloaded / at capacity',
+      switchModelRetry: 'Switch to {{model}} & retry',
     },
     messageTime: {
       today: 'Today {{time}}',

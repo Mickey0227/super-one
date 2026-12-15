@@ -248,7 +248,7 @@ async function harnessSystemInfo(
           permissionMode: sessionDefaultsForHarness(preferences, 'codex').permissionMode,
           // Same conjunction the desktop's own launch profiles use: the
           // preference only means anything on a model that offers the tier.
-          fastMode: preferences.codex.defaultFastMode && !!findCodexFastServiceTier(model),
+          fastMode: (preferences.codex.defaultFastMode || model?.defaultServiceTier === 'fast') && !!findCodexFastServiceTier(model),
           reasoningEffort: effort,
           permissionPreset,
         },

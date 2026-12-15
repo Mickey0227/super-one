@@ -6,6 +6,7 @@ import { ChevronDown, PanelLeft, PanelRight } from 'lucide-react'
 import { useActivityPanelStore } from '@/stores/activity-panel'
 import { useAppStore } from '@/stores/app'
 import { RoomPane } from '@/components/rooms/RoomPane'
+import { ProjectGroupPane } from '@/components/project-groups/ProjectGroupPane'
 import { useRooms } from '@/components/rooms/use-rooms'
 import { ChatContent } from './transcript/ChatContent'
 import { CollapsedChatPanelView, COLLAPSED_SIZE, COLLAPSED_PENDING_MAX_W } from './CollapsedChatPanelView'
@@ -100,13 +101,15 @@ export const ChatPanel = memo(function ChatPanel({ anchorBoundaryRef }: { anchor
   const sessionId = useActiveSession((s) => s._activeSessionId ?? s.session?.sessionId ?? '')
   const projectPath = useChatStore((s) => s.activeProject)
   const openRoomId = useAppStore((s) => s.openRoomId)
+  const openProjectGroupId = useAppStore((s) => s.openProjectGroupId)
   const experimentalBotsEnabled = useAppStore((s) => Boolean(s.experimentalBotsEnabled))
   const isRoomActive = Boolean(openRoomId && experimentalBotsEnabled)
+  const isGroupPanel = Boolean(openProjectGroupId) || isRoomActive
   const rooms = useRooms(isRoomActive)
   const activeRoom = isRoomActive ? rooms.find((room) => room.id === openRoomId) ?? null : null
   const scope = useMemo<SessionScope | null>(
-    () => (!isRoomActive && projectPath && sessionId ? { projectPath, sessionId } : null),
-    [isRoomActive, projectPath, sessionId],
+    () => (!isGroupPanel && projectPath && sessionId ? { projectPath, sessionId } : null),
+    [isGroupPanel, projectPath, sessionId],
   )
   const pendingPermissions = useActiveSession((s) => s.pendingPermissions)
   const pendingQuestion = useActiveSession((s) => s.pendingQuestion)
@@ -118,19 +121,19 @@ export const ChatPanel = memo(function ChatPanel({ anchorBoundaryRef }: { anchor
     if (!sid || !proj.unseenCompletedSessions.has(sid)) return false
     return proj.sessions.find((entry) => entry.sessionId === sid)?.botControl !== 'bot'
   })
-  const isUnseen = isRoomActive ? Boolean(activeRoom?.unread) : sessionUnseen
-  const isRunning = isRoomActive
+  const isUnseen = isGroupPanel ? Boolean(activeRoom?.unread) : sessionUnseen
+  const isRunning = isGroupPanel
     ? Boolean(activeRoom?.replyingBotIds?.length)
     : (sessionStatus === 'streaming' || sessionStatus === 'background')
-  const pendingReason = isRoomActive ? null : getPendingReason(pendingPermissions, pendingQuestion, pendingPlanApproval, t)
+  const pendingReason = isGroupPanel ? null : getPendingReason(pendingPermissions, pendingQuestion, pendingPlanApproval, t)
   // Collapsed, the bubble itself opens into the App's message approval; expanded,
   // ChatContent swaps it into the composer slot. Agent decisions keep the bubble.
   const hasAppConsent = useHasMcpAppConsent(sessionId)
-  const appConsent = !isRoomActive && hasAppConsent && !isOpen && !pendingReason
+  const appConsent = !isGroupPanel && hasAppConsent && !isOpen && !pendingReason
 
   // Clear unseen flag when user opens panel
   useEffect(() => {
-    if (!isOpen || isRoomActive) return
+    if (!isOpen || isGroupPanel) return
     const state = useChatStore.getState()
     if (!state.activeProject) return
     const proj = state.projectSessions[state.activeProject]
@@ -138,7 +141,7 @@ export const ChatPanel = memo(function ChatPanel({ anchorBoundaryRef }: { anchor
     const { activeProject } = state
     const sessionId = proj._activeSessionId
     useChatStore.setState((s) => clearUnseenCompleted(s, activeProject, sessionId))
-  }, [isOpen])
+  }, [isOpen, isGroupPanel])
 
   const scrollViewportRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -500,7 +503,7 @@ export const ChatPanel = memo(function ChatPanel({ anchorBoundaryRef }: { anchor
               <ChevronDown className="size-3.5" />
             </button>
             <div className="group/htitle flex min-w-0 flex-1 items-center gap-1 pr-3">
-              {isRoomActive ? (
+              {openProjectGroupId ? null : isRoomActive ? (
                 <span className="min-w-0 truncate text-xs text-muted-foreground">
                   {activeRoom?.name ?? t('common.loading')}
                 </span>
@@ -559,7 +562,9 @@ export const ChatPanel = memo(function ChatPanel({ anchorBoundaryRef }: { anchor
           transition={{ duration: 0.12 }}
         >
           <div data-mod-edge-fade="" className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-linear-to-b from-card to-transparent" />
-          {isRoomActive && openRoomId ? (
+          {openProjectGroupId ? (
+            <ProjectGroupPane id={openProjectGroupId} markRead={isOpen} />
+          ) : isRoomActive && openRoomId ? (
             <RoomPane roomId={openRoomId} markRead={isOpen} />
           ) : (
             <SessionScopeProvider value={scope}>

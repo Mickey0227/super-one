@@ -707,6 +707,7 @@ export class Session implements SessionContract {
       this.mergeUiSettings({ permissionMode: mode })
       this.forwardEvent({ type: 'permission_mode_change', mode })
       this.forwardEvent({ type: 'agent_setting_change', patch: { permissionMode: mode } } as AgentEvent)
+      if (this._messages.length > 0) this.notifyStateChange()
     }))
     this.emitInitReady()
     if (this._missingWorktreePath) this.emitWorktreeMissing(this._cwd)
@@ -1219,6 +1220,7 @@ export class Session implements SessionContract {
     this.mergeUiSettings(patch)
     this.forwardEvent({ type: 'permission_mode_change', mode: this.permissionMode })
     this.forwardEvent({ type: 'agent_setting_change', patch } as AgentEvent)
+    this.notifyStateChange()
   }
 
   async setSandboxMode(mode: SandboxMode): Promise<SandboxInfo> {
@@ -1255,6 +1257,7 @@ export class Session implements SessionContract {
       }
     }
     this.forwardEvent({ type: 'agent_setting_change', patch: { sandboxInfo: next } } as AgentEvent)
+    this.notifyStateChange()
     return this.sandboxInfo
   }
 
@@ -1319,8 +1322,16 @@ export class Session implements SessionContract {
       mergeUiSettings: (settings) => this.mergeUiSettings(settings),
       forwardEvent: (event) => { this.forwardEvent(event) },
     })
-    // Fast is a durable field that `setSelectedSettings` does not cover.
-    if (patch.selectedCodexServiceTier !== undefined) this.notifyStateChange()
+    // Fast and per-session permission settings are durable fields that
+    // `setSelectedSettings` does not cover.
+    if (
+      patch.selectedCodexServiceTier !== undefined
+      || patch.selectedCodexPermissionPreset !== undefined
+      || patch.permissionMode !== undefined
+      || patch.sandboxInfo !== undefined
+    ) {
+      this.notifyStateChange()
+    }
     // Clearing the OpenCode agent follows the provider's own default again. A
     // running runtime keeps the last agent it was given, so only a fresh one
     // (taken by the next send, never the running turn) lets it go.
@@ -1361,16 +1372,17 @@ export class Session implements SessionContract {
         if (this.backendStarted) this._needsRebuild = true
       }
     }
-    if (opts.mode !== undefined && opts.mode) {
+    if (opts.mode !== undefined) {
       this.mergeUiSettings({ selectedAcpModeId: opts.mode })
-      void this.setSessionMode(opts.mode)
+      if (opts.mode) void this.setSessionMode(opts.mode)
+      else if (this.backendStarted) this._needsRebuild = true
     }
     if (!changed && opts.mode === undefined && !applyWindow) return
     if (changed || opts.mode !== undefined) {
       const patch: import('@superone/shared/agent-types').SessionSettingsPatch = {
         selectedModel: this.model ?? null,
         selectedEffort: this.effort ?? null,
-        ...(opts.mode ? { selectedAcpModeId: opts.mode } : {}),
+        ...(opts.mode !== undefined ? { selectedAcpModeId: opts.mode } : {}),
       }
       this.mergeUiSettings(patch)
       this.forwardEvent({
@@ -3213,6 +3225,9 @@ export class Session implements SessionContract {
         selectedModel: this.model ?? null,
         selectedEffort: this.effort ?? null,
         codexServiceTier: this._uiSettings.selectedCodexServiceTier ?? null,
+        permissionMode: this.permissionMode,
+        sandboxMode: this.sandboxInfo.enabled ? (this.sandboxInfo.autoAllowBash ? 'auto' : 'on') : 'off',
+        codexPermissionPreset: this._uiSettings.selectedCodexPermissionPreset ?? null,
         providerSessionId: this._providerSessionId,
         messagePersistMode,
       })

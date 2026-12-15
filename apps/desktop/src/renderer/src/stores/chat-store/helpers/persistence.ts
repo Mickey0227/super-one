@@ -119,6 +119,13 @@ export function _mergePersistedSessionState(session: PerSessionState, saved: Per
     // pick still outranks the row: hydration is async and the user may have
     // toggled Fast while it was in flight.
     selectedCodexServiceTier: session.selectedCodexServiceTier ?? saved.codexServiceTier ?? null,
+    ...(saved.permissionMode && !session._historyHydrated ? { permissionMode: saved.permissionMode } : {}),
+    ...(saved.sandboxMode && !session._historyHydrated
+      ? { sandboxInfo: { enabled: saved.sandboxMode !== 'off', autoAllowBash: saved.sandboxMode === 'auto' } }
+      : {}),
+    ...(saved.codexPermissionPreset && !session._historyHydrated
+      ? { selectedCodexPermissionPreset: saved.codexPermissionPreset }
+      : {}),
     acpAgentId: session.acpAgentId ?? saved.acpAgentId ?? null,
     openCodeAgentId: session.openCodeAgentId
       ?? saved.messages.findLast((message) => message.role === 'assistant')?.metadata?.agent

@@ -157,6 +157,12 @@ export interface SessionStateChange {
   selectedEffort: SendMessageRequest['effort'] | null
   /** Codex Fast mode (service tier id); null means Fast is off for this session. */
   codexServiceTier: string | null
+  /** Per-session permission mode (e.g. default, acceptEdits, auto, bypassPermissions). */
+  permissionMode?: PermissionMode | null
+  /** Per-session sandbox mode (off, on, auto). */
+  sandboxMode?: SandboxMode | null
+  /** Per-session Codex permission preset (default, read-only, workspace-write, full-access). */
+  codexPermissionPreset?: import('@superone/shared/agent-types').CodexPermissionPreset | null
   /**
    * Provider/agent session id (e.g. Grok ACP). Persisted with the SuperOne
    * session row so cold resume can session/load after app restart.

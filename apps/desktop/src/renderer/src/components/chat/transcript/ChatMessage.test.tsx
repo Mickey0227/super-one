@@ -993,4 +993,14 @@ describe('session retry footer', () => {
     expect(screen.queryByText(/271\.3k/)).toBeNull()
     expect(screen.queryByText(/17\.2k/)).toBeNull()
   })
+
+  it('shows overloaded hint and one-click model switch button when capacity error occurs', () => {
+    const onSwitch = vi.fn()
+    render(<ChatMessage message={createCodexMessage()} sessionStatus="streaming" isLastAssistant
+      apiRetry={{ attempt: 1, delayMs: 300000, phase: 'retrying', message: 'Selected model is at capacity' }}
+      onSwitchModelRetry={{ label: 'gpt-6-astra', onClick: onSwitch }} />)
+    expect(screen.getByText('Model overloaded / at capacity')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Switch to gpt-6-astra & retry/i }))
+    expect(onSwitch).toHaveBeenCalledOnce()
+  })
 })

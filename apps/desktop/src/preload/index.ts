@@ -2,6 +2,7 @@ import type { CodexVoicePreviews } from '@superone/shared/codex-voice-previews'
 import { windowLayoutAPI } from './window-layout-api'
 import { superonePluginAPI } from './superone-plugin-api'
 import { BOT_CHANNELS, type BotManagementAPI } from '@superone/shared/bot-management'
+import { PROJECT_GROUP_CHANNELS as projectGroupChannels, type ProjectGroupDraft, type ProjectGroupsAPI } from '@superone/shared/project-groups'
 import { NOTIFICATION_CHANNEL_IPC, type NotificationChannelsAPI } from '@superone/shared/notification-channels'
 import { CodexAccountIpcChannels } from '@superone/shared/codex-accounts'
 import { collaborationMailbox } from './collaboration-mailbox'
@@ -1723,6 +1724,35 @@ const appAPI = {
   refreshAcpModels: (agentId?: string) =>
     ipcRenderer.invoke(AgentIpcChannels.ACP_REFRESH_MODELS, agentId) as Promise<import('@superone/shared/agent-types').AcpResources>,
 
+  projectGroups: {
+    list: (...args) => ipcRenderer.invoke(projectGroupChannels.list, ...args),
+    get: (...args) => ipcRenderer.invoke(projectGroupChannels.get, ...args),
+    save: (...args) => ipcRenderer.invoke(projectGroupChannels.save, ...args),
+    remove: (...args) => ipcRenderer.invoke(projectGroupChannels.remove, ...args),
+    post: (...args) => ipcRenderer.invoke(projectGroupChannels.post, ...args),
+    sync: (...args) => ipcRenderer.invoke(projectGroupChannels.sync, ...args),
+    compact: (...args) => ipcRenderer.invoke(projectGroupChannels.compact, ...args),
+    stop: (...args) => ipcRenderer.invoke(projectGroupChannels.stop, ...args),
+    markRead: (...args) => ipcRenderer.invoke(projectGroupChannels.markRead, ...args),
+    options: (...args) => ipcRenderer.invoke(projectGroupChannels.options, ...args),
+    discover: (...args) => ipcRenderer.invoke(projectGroupChannels.discover, ...args),
+    memberModels: (...args) => ipcRenderer.invoke(projectGroupChannels.memberModels, ...args),
+    selectMemberModel: (...args) => ipcRenderer.invoke(projectGroupChannels.selectMemberModel, ...args),
+    onChanged: (listener) => {
+      const handler = (_event: unknown, path: string, id: string) => listener(path, id)
+      ipcRenderer.on(projectGroupChannels.changed, handler)
+      return () => ipcRenderer.removeListener(projectGroupChannels.changed, handler)
+    },
+    onDraft: (groupId, listener) => {
+      const handler = (_event: unknown, id: string, draft: ProjectGroupDraft) => listener(id, draft)
+      ipcRenderer.on(projectGroupChannels.draft, handler)
+      void ipcRenderer.invoke(projectGroupChannels.watchDraft, groupId, true)
+      return () => {
+        ipcRenderer.removeListener(projectGroupChannels.draft, handler)
+        void ipcRenderer.invoke(projectGroupChannels.watchDraft, groupId, false)
+      }
+    },
+  } satisfies ProjectGroupsAPI,
   bots: {
     list: () => ipcRenderer.invoke(BOT_CHANNELS.list),
     agentProfiles: () => ipcRenderer.invoke(BOT_CHANNELS.agentProfiles),

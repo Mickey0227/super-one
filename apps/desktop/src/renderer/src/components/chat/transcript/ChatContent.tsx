@@ -2,6 +2,7 @@ import { publishComposerOverhang as publishOverhang } from '@/hooks/useChatScrol
 import { useEnvironmentServes } from '@/hooks/use-environment-serves'
 import { pendingTurnMessage, sessionFooterTarget } from '@superone/chat-view/presenters/turn-footer-model'
 import { resolveProvider } from '@/stores/chat-store/helpers/provider-routing'
+import { classifyAgentErrorText } from '@superone/shared/agent-error'
 import { useRef, useEffect, useMemo, useCallback, useState } from 'react'
 
 import { useChatStore, useActiveSession, useSessionScope } from '@/stores/chat'
@@ -89,7 +90,7 @@ function ChatTranscript({
   const {
     messages: rawMessages, isCompacting, compactingStartedAt, isRecapping, compactError, apiRetry,
     displayedSessionId, historyHydrated,
-    sessionStatus, lastAssistantMessageId, queuedMessages, awaitingAssistantReply, acpModels, codexModels,
+    sessionStatus, lastAssistantMessageId, queuedMessages, awaitingAssistantReply, acpModels, codexModels, selectedCodexModel,
     sessionProvider, preferredProvider, runtimeCapabilities,
     draftId, sideChatParentId, providerSessionId,
   } = useActiveSession(useShallow((s) => ({
@@ -108,6 +109,7 @@ function ChatTranscript({
     awaitingAssistantReply: s.awaitingAssistantReply,
     acpModels: s.acpModels,
     codexModels: s.codexModels,
+    selectedCodexModel: s.selectedCodexModel,
     draftId: s.draftId,
     sideChatParentId: s._sideChatParentId ?? null,
     providerSessionId: s._providerSessionId,
@@ -173,6 +175,29 @@ function ChatTranscript({
       void useChatStore.getState().sendMessage(text.text, undefined, undefined, undefined, scope ?? undefined)
     }
   }, [displayMessages, scope])
+
+  const switchModelRetry = useMemo(() => {
+    if (!apiRetry?.message || classifyAgentErrorText(apiRetry.message).code !== 'overloaded') return undefined
+    const provider = resolveProvider({ sessionProvider, preferredProvider })
+    if (provider !== 'codex' || codexModels.length <= 1) return undefined
+    const currentId = selectedCodexModel || codexModels.find(m => m.isDefault)?.id || codexModels[0]?.id
+    const fallback = codexModels.find(m => m.id === 'gpt-6-astra' && m.id !== currentId)
+      ?? codexModels.find(m => m.id !== currentId)
+    if (!fallback) return undefined
+    return {
+      label: fallback.name || fallback.id,
+      onClick: () => {
+        void (async () => {
+          const store = useChatStore.getState()
+          if (sessionStatus === 'streaming') {
+            await store.interrupt(scope ?? undefined)
+          }
+          store.setSelectedCodexModel(fallback.id, scope ?? undefined)
+          retry()
+        })()
+      },
+    }
+  }, [apiRetry, sessionProvider, preferredProvider, providerSessionId, codexModels, selectedCodexModel, sessionStatus, scope, retry])
 
   const messagesLen = displayMessages.length
   const messagesTailId = displayMessages[messagesLen - 1]?.id
@@ -249,6 +274,7 @@ function ChatTranscript({
       displayLastAssistantMessageId={displayLastAssistantMessageId}
       retryTargetMessageId={retryTarget?.message.id}
       onRetry={retry}
+      onSwitchModelRetry={switchModelRetry}
       queuedMessages={queuedMessages}
       canStartCodexQueue={canStartCodexQueue}
       canSteerQueue={canSteerQueue}

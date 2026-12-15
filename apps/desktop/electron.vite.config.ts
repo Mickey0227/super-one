@@ -12,11 +12,13 @@ const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf-8'))
 // ESM fails on extensionless relative imports inside those packages.
 const mainExternalDeps = [
   ...Object.keys(pkg.dependencies ?? {}).filter((dep) => !dep.startsWith('@superone/')),
+  '@deepseek-ai/node-addon-system', 'koffi',
   'electron',
 ]
 const mainExternal = [
   ...mainExternalDeps,
-  new RegExp(`^(${mainExternalDeps.map(escapeRegExp).join('|')})/.+`),
+  // These DSH persistence helpers are distributed as TypeScript source.
+  new RegExp(`^(?!@deepseek-ai/dsh-session-persistence-jsonl/src/)(${mainExternalDeps.map(escapeRegExp).join('|')})/.+`),
 ]
 
 function escapeRegExp(value: string): string {

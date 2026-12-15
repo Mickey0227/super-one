@@ -20,6 +20,7 @@ export function useRoomScroll(messages: readonly RoomMessage[] | null) {
   const [seenSeq, setSeenSeq] = useState(0)
   const loadedRef = useRef(false)
   const lastSeqRef = useRef(0)
+  const loaded = messages !== null
   const lastSeq = messages?.at(-1)?.seq ?? 0
 
   const setBottom = useCallback((value: boolean) => {
@@ -41,7 +42,7 @@ export function useRoomScroll(messages: readonly RoomMessage[] | null) {
     const onScroll = () => setBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX)
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [setBottom])
+  }, [loaded, setBottom])
 
   // A window in the background is not being read, whatever it shows.
   useEffect(() => {
@@ -73,7 +74,7 @@ export function useRoomScroll(messages: readonly RoomMessage[] | null) {
     observer.observe(content)
     observer.observe(viewport)
     return () => observer.disconnect()
-  }, [pin])
+  }, [loaded, pin])
 
   useEffect(() => {
     if (atBottom) setSeenSeq(lastSeq)

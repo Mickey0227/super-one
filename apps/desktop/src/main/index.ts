@@ -1,6 +1,9 @@
 import { BOT_HARNESS_IDS } from '@superone/shared/bot'
 import type { HarnessId } from '@superone/shared/agent-types'
 import { getHarnessManager } from './harness/service'
+import { registerProjectGroupsIpc } from './project-groups/project-groups-ipc'
+import { applyDesktopSessionSettings } from './node-host/desktop-session-mutations'
+import { runHostReaction } from './session/control-context'
 import { registerAppIconIpc, setAppIconFile } from './app-icon-settings'
 import { getMainPluginHost } from './kernel/main-plugin-host'
 import { createReviewMainPlugin, ReviewServiceToken } from './review/review-plugin'
@@ -239,6 +242,7 @@ import { networkInterfaces } from 'node:os'
 import { claudeThirdPartyEnv, PROXY_TRANSFORMERS_ENV } from '@superone/shared/platform-registry'
 import { acpAgentIdForHarness, isAcpProtocolHarness } from '@superone/shared/acp-brand'
 import { detectBuiltinAgents } from './acp/acp-detect'
+import { asEffortLevel } from './acp/acp-config'
 import { getBuiltinAgent } from './acp/agent-catalog'
 import { readAcpHarnessResources, refreshAcpDetectedAgents, refreshAcpModelsOnce } from './acp/acp-model-cache'
 import {
@@ -629,6 +633,9 @@ const sessionManager = new SessionManagerImpl({
       selectedModel: snapshot.selectedModel,
       selectedEffort: snapshot.selectedEffort,
       codexServiceTier: snapshot.codexServiceTier,
+      permissionMode: snapshot.permissionMode,
+      sandboxMode: snapshot.sandboxMode,
+      codexPermissionPreset: snapshot.codexPermissionPreset,
       providerSessionId: snapshot.providerSessionId,
       messagePersistMode: snapshot.messagePersistMode,
     })
@@ -679,10 +686,10 @@ const sessionManager = new SessionManagerImpl({
       acpAgentId: loaded.record.acpAgentId,
       selectedModel: loaded.record.selectedModel,
       selectedEffort: loaded.record.selectedEffort,
-      permissionMode: collaborationConfig?.permissionMode,
-      sandboxMode: collaborationConfig?.sandboxMode,
+      permissionMode: collaborationConfig?.permissionMode ?? loaded.record.permissionMode ?? undefined,
+      sandboxMode: collaborationConfig?.sandboxMode ?? loaded.record.sandboxMode ?? undefined,
       codexServiceTier: collaborationConfig?.codexServiceTier ?? loaded.record.codexServiceTier,
-      codexPermissionPreset: collaborationConfig?.codexPermissionPreset,
+      codexPermissionPreset: collaborationConfig?.codexPermissionPreset ?? loaded.record.codexPermissionPreset ?? undefined,
       systemPromptAppend: getSessionCollaborationSystemPrompt(sessionId)
         ?? getRemoteControlledSession(sessionId)?.controller.systemPromptAppend
         ?? undefined,
@@ -2307,6 +2314,38 @@ function attachEnvironmentStatusBridge(host: EnvironmentHost): void {
 }
 
 function registerIpcHandlers(): void {
+  const nativeProjectGroups = () => import('./project-groups/native-sessions').then(({ createNativeProjectGroupSessions }) => createNativeProjectGroupSessions())
+  registerProjectGroupsIpc(ipcMain, sessionManager, {
+    discover: async (...args) => (await nativeProjectGroups()).discover(...args),
+    prepare: async (...args) => (await nativeProjectGroups()).prepare(...args),
+  }, {
+    listModels: (harnessId, apiProviderId) => harnessCatalog.listModels(harnessId, apiProviderId),
+    read: (sessionId) => {
+      const session = sessionManager.getSession(sessionId)
+      if (!session) return null
+      const snapshot = session.snapshot
+      const acpEffort = isAcpProtocolHarness(snapshot.harnessId)
+        ? asEffortLevel(session.getUiSettings().selectedAcpModeId) ?? null
+        : null
+      return {
+        model: snapshot.selectedModel,
+        effort: snapshot.selectedEffort ?? acpEffort,
+        apiProviderId: snapshot.apiProviderId,
+      }
+    },
+    apply: async (sessionId, patch) => {
+      // A member's session may be asleep; resume it passively so the pick lands
+      // where that member's own composer would write it.
+      const session = sessionManager.getSession(sessionId)
+        ?? runHostReaction(() => sessionManager.resumeSession(sessionId, { passive: true }))
+      const isAcp = isAcpProtocolHarness(session.snapshot.harnessId)
+      await applyDesktopSessionSettings(session, {
+        model: patch.model,
+        effort: patch.effort,
+        ...(isAcp && patch.effort !== undefined ? { mode: patch.effort } : {}),
+      })
+    },
+  })
   registerMediaComposerIpc(id => sessionManager.getSession(id))
   registerAttachmentOriginalsIpc()
   registerCollaborationMailboxIpc()
@@ -5763,31 +5802,12 @@ function registerIpcHandlers(): void {
     // the source of truth, so there is no disk cache to go stale — the boot
     // paid here is the same boot the first DeepSeek session needs anyway.
     try {
-      const { getDeepseekRuntime, syncDshPiAiProviders, DEEPSEEK_DEFAULT_MODEL } = await import('./deepseek/deepseek-runtime-host')
-      const { superoneEffortsFromDsh } = await import('@superone/deepseek/reasoning-effort')
-      const runtime = await getDeepseekRuntime()
-      await syncDshPiAiProviders()
+      const { listDeepseekModels } = await import('./deepseek/deepseek-models')
+      const models = await listDeepseekModels(apiProviderId)
       const route = resolveDshRoute(apiProviderId)
-      const models = await runtime.listModels(route.provider)
-      const defaultModel = route.defaultModel ?? DEEPSEEK_DEFAULT_MODEL
       log.info('[CONNECT_DEEPSEEK] provider=%s %d models', route.provider, models.length)
       return {
-        models: models.map((model) => {
-          // dsh's effort ids only partly overlap SuperOne's vocabulary, so the
-          // picker is offered the intersection — an empty one collapses it to a
-          // model-only list, which is exactly right for a `thinking: disabled`
-          // deployment (it advertises `off` and nothing else).
-          const supportedEffortLevels = superoneEffortsFromDsh(model.reasoningEfforts)
-          return {
-            id: model.id,
-            name: model.name,
-            provider: model.provider,
-            isDefault: model.id === defaultModel,
-            ...(supportedEffortLevels.length > 0
-              ? { supportsEffort: true, supportedEffortLevels }
-              : {}),
-          }
-        }),
+        models,
         probing: false,
       }
     } catch (error) {

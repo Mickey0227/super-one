@@ -89,6 +89,8 @@ function sessionRowViewModel(input: {
   realtimeState: string
   sessionId: string
   activeSid: string | null
+  /** A project-group pane covers the transcript, so no single session row is the one on screen. */
+  projectGroupOpen: boolean
   status: AgentStatus | undefined
   isUnseen: boolean
   isAutomation: boolean | undefined
@@ -106,7 +108,7 @@ function sessionRowViewModel(input: {
   return {
     isRealtimeVoiceSession,
     isRunning,
-    isSessionActive: isProjectActive && input.activeSid === input.sessionId,
+    isSessionActive: isProjectActive && !input.projectGroupOpen && input.activeSid === input.sessionId,
     titleClassName: cn(
       'text-[13px]',
       isRunning && 'transition-colors duration-500',
@@ -303,6 +305,7 @@ export const SessionRow = memo(function SessionRow({
 }: SessionRowProps) {
   const { t } = useTranslation()
   const currentFolder = useAppStore((s) => s.currentFolder)
+  const projectGroupOpen = useAppStore((s) => s.openProjectGroupId !== null)
   const hasRealProject = useHasRealProject()
   const realtimeCall = useRealtimeCallStore(useShallow((s) => ({
     sessionId: s.sessionId,
@@ -340,6 +343,7 @@ export const SessionRow = memo(function SessionRow({
     realtimeState: realtimeCall.state,
     sessionId: session.sessionId,
     activeSid,
+    projectGroupOpen,
     status,
     isUnseen: session.botControl === 'bot' ? false : isUnseen,
     isAutomation: session.isAutomation,

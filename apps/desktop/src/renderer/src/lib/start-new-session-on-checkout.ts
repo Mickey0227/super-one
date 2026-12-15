@@ -129,6 +129,7 @@ export async function startNewSessionOnCheckout(
     ...(retarget ? { carryOpenDraft: true } : {}),
   })
   if (useChatStore.getState().activeProject !== target.pathKey) return
+  useAppStore.getState().setOpenProjectGroupId?.(null)
 
   const path = target.pathKey
   const landedSessionId = activeSessionId(path)

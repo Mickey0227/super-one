@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Loader2, Minimize2, X } from 'lucide-react'
 import { isRealtimeVoiceMessage } from '@superone/shared/realtime-transcript'
+import { classifyAgentErrorText } from '@superone/shared/agent-error'
 import type { ChatMessage } from '@superone/shared/agent-types'
 import { formatCompactDuration } from './duration-format'
 import type { TurnRetryInfo } from './turn-footer-model'
@@ -202,9 +203,11 @@ export function CompactErrorIndicator({
 export function ApiRetryIndicator({
   info,
   onRetry,
+  onSwitchModelRetry,
 }: {
   info: TurnRetryInfo
   onRetry?: () => void
+  onSwitchModelRetry?: { label: string; onClick: () => void }
 }) {
   const { t } = useTranslation()
   const phase = info.phase ?? 'retrying'
@@ -229,8 +232,9 @@ export function ApiRetryIndicator({
     : info.maxRetries
       ? t('chat.apiRetry.retrying', { attempt: info.attempt, max: info.maxRetries })
       : t('chat.apiRetry.retryingNoMax', { attempt: info.attempt })
+  const isOverloaded = info.message ? classifyAgentErrorText(info.message).code === 'overloaded' : false
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5" data-turn-retry={phase} role="status">
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5" data-turn-retry={phase} role="status">
       <span
         className="min-w-0 truncate"
         title={info.message}
@@ -239,6 +243,20 @@ export function ApiRetryIndicator({
         {detail ? ` — ${detail}` : ''}
         {!terminal && seconds > 0 && <> {seconds}s</>}
       </span>
+      {isOverloaded && (
+        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+          {t('chat.apiRetry.overloadedHint')}
+        </span>
+      )}
+      {isOverloaded && onSwitchModelRetry && (
+        <button
+          type="button"
+          onClick={onSwitchModelRetry.onClick}
+          className="shrink-0 font-medium text-foreground underline-offset-2 transition-colors hover:underline"
+        >
+          {t('chat.apiRetry.switchModelRetry', { model: onSwitchModelRetry.label })}
+        </button>
+      )}
       {terminal && onRetry && (
         <button
           type="button"

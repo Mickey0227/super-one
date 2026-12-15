@@ -74,6 +74,7 @@ interface AgentAPI {
 }
 
 interface AppAPI extends WindowLayoutAPI {
+  projectGroups: import('@superone/shared/project-groups').ProjectGroupsAPI
   bots: import('@superone/shared/bot-management').BotManagementAPI
   notificationChannels: import('@superone/shared/notification-channels').NotificationChannelsAPI
   collaborationMailbox: CollaborationMailboxAPI

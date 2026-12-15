@@ -200,14 +200,14 @@ export function parseRoomMentions(
   // From a bot, `@all` still reaches a member whose handle or name is "all".
   const mentionsAll = ROOM_MENTION_ALL_PATTERN.test(plainText)
     || Boolean(structuredMentions?.some((mention) => mention.kind === 'agent' && mention.value.toLowerCase() === ROOM_MENTION_ALL))
-  if (senderBotId === undefined && mentionsAll) {
-    for (const member of members) add(member.botId)
-  }
+  if (senderBotId === undefined && mentionsAll) for (const member of members) add(member.botId)
+  const ordered: { botId: string; index: number }[] = []
   for (const member of members) {
     if (member.botId === senderBotId) continue
     const names = [member.slug, member.name].filter(Boolean).map(escapeRegExp)
     const pattern = new RegExp(`(^|[^\\w@])@(?:${names.join('|')})(?![\\w-])`, 'i')
-    if (pattern.test(plainText)) add(member.botId)
+    const match = pattern.exec(plainText)
+    if (match && member.botId !== senderBotId) ordered.push({ botId: member.botId, index: match.index + match[0].indexOf('@') })
   }
   for (const mention of structuredMentions ?? []) {
     if (mention.kind !== 'agent') continue
@@ -217,8 +217,10 @@ export function parseRoomMentions(
         member.slug.toLowerCase() === mention.value.toLowerCase() ||
         member.name.toLowerCase() === mention.displayName.toLowerCase(),
     )
-    if (match) add(match.botId)
+    if (match) ordered.push({ botId: match.botId, index: Number.MAX_SAFE_INTEGER })
   }
+  ordered.sort((a, b) => a.index - b.index)
+  for (const item of ordered) add(item.botId)
   return found
 }
 

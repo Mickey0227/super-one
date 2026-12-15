@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,7 @@ import { SessionHoverBody, SessionHoverCard, SessionHoverCardTrigger } from './m
 import { PinnedSessionRow } from './PinnedSessionRow'
 import { SessionRow } from './SessionRow'
 import { useSidebarFocusStore } from '@/stores/sidebar-focus'
+import { useAppStore } from '@/stores/app'
 import { clearSessionSettlePending, setSessionSettlePending } from '@/lib/session-settle-pending'
 import { useSessionMenuItems } from './useSessionMenuItems'
 
@@ -69,6 +70,7 @@ beforeEach(() => {
   useChatStore.setState({ projectSessions: {}, activeProject: null })
   useRealtimeCallStore.setState({ sessionId: null, state: 'idle' })
   useSidebarFocusStore.setState({ target: null })
+  useAppStore.setState({ openProjectGroupId: null, currentFolder: null, tmpFolder: null })
 })
 
 describe('session focus drill', () => {
@@ -714,5 +716,32 @@ describe('SessionRow scheduled icon', () => {
       </div>,
     )
     expect(container.querySelectorAll('.claude-session-bob-motion')).toHaveLength(2)
+  })
+})
+
+describe('SessionRow project group focus', () => {
+  function seedActiveSession(sessionId: string) {
+    seedStatus(sessionId, 'idle')
+    const project = useChatStore.getState().projectSessions[FOLDER]!
+    project._activeSessionId = sessionId
+    useChatStore.setState({ projectSessions: { [FOLDER]: project } })
+    useAppStore.setState({ currentFolder: FOLDER, tmpFolder: null, openProjectGroupId: null })
+  }
+
+  it('drops the session highlight while a project group pane owns the transcript', () => {
+    seedActiveSession('s1')
+    const { container } = render(
+      <SessionRow session={entry('s1', 'DeepSeek')} folderPath={FOLDER} animateTitle={false} {...noop} />,
+    )
+    expect(container.querySelector('.sidebar-selected')).not.toBeNull()
+
+    // Opening the group keeps `_activeSessionId` (so closing it returns to the
+    // same chat) but the pane no longer shows that chat, so its row must not
+    // stay highlighted next to the selected group row.
+    act(() => useAppStore.setState({ openProjectGroupId: 'group-1' }))
+    expect(container.querySelector('.sidebar-selected')).toBeNull()
+
+    act(() => useAppStore.setState({ openProjectGroupId: null }))
+    expect(container.querySelector('.sidebar-selected')).not.toBeNull()
   })
 })

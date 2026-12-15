@@ -73,6 +73,7 @@ export interface BuildVirtualItemsParams {
   retryTargetMessageId?: string
   apiRetry: PerSessionState['apiRetry']
   onRetry: () => void
+  onSwitchModelRetry?: { label: string; onClick: () => void }
   footerNoticePlan: PartitionedFooterNotices
   compactError: string | null
   dismissCompactError: () => void
@@ -99,6 +100,7 @@ export function buildVirtualTranscriptItems({
   retryTargetMessageId,
   apiRetry,
   onRetry,
+  onSwitchModelRetry,
   footerNoticePlan,
   compactError,
   dismissCompactError,
@@ -210,6 +212,7 @@ export function buildVirtualTranscriptItems({
                     pendingTurn={msg.id === pendingMessageId ? 'sending' : undefined}
                     apiRetry={!isReadOnly && row.final && row.source.id === retryTargetMessageId ? apiRetry : undefined}
                     onRetry={!isReadOnly && row.source.id === retryTargetMessageId ? onRetry : undefined}
+                    onSwitchModelRetry={!isReadOnly && row.source.id === retryTargetMessageId ? onSwitchModelRetry : undefined}
                     showFooter={row.final}
                     hideUserActions={isReadOnly}
                     sourceMessage={row.source}

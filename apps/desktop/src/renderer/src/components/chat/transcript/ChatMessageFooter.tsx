@@ -84,6 +84,7 @@ export function DurationFooter({
   pendingTurn,
   apiRetry,
   onRetry,
+  onSwitchModelRetry,
   className,
 }: {
   message: ChatMessage
@@ -97,6 +98,7 @@ export function DurationFooter({
   pendingTurn?: PendingTurnPhase
   apiRetry?: TurnRetryInfo | null
   onRetry?: () => void
+  onSwitchModelRetry?: { label: string; onClick: () => void }
   className?: string
 }) {
   const { t, i18n } = useTranslation()
@@ -229,10 +231,10 @@ export function DurationFooter({
           {showActivity ? (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
               <Loader2 className="size-3 animate-spin" />
-              <ApiRetryIndicator info={apiRetry} onRetry={onRetry} />
+              <ApiRetryIndicator info={apiRetry} onRetry={onRetry} onSwitchModelRetry={onSwitchModelRetry} />
             </span>
           ) : (
-            <ApiRetryIndicator info={apiRetry} onRetry={onRetry} />
+            <ApiRetryIndicator info={apiRetry} onRetry={onRetry} onSwitchModelRetry={onSwitchModelRetry} />
           )}
         </div>
       </div>

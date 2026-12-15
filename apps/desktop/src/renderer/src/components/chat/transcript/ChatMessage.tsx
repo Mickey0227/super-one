@@ -81,6 +81,7 @@ interface ChatMessageProps {
   pendingTurn?: PendingTurnPhase
   apiRetry?: TurnRetryInfo | null
   onRetry?: () => void
+  onSwitchModelRetry?: { label: string; onClick: () => void }
   sessionStatus: AgentStatus
   isLastAssistant: boolean
   hideUserActions?: boolean
@@ -154,6 +155,7 @@ export const ChatMessage = memo(function ChatMessage({
   pendingTurn,
   apiRetry,
   onRetry,
+  onSwitchModelRetry,
   sessionStatus,
   isLastAssistant,
   hideUserActions,
@@ -246,6 +248,7 @@ export const ChatMessage = memo(function ChatMessage({
       pendingTurn={pendingTurn}
       apiRetry={apiRetry}
       onRetry={onRetry}
+      onSwitchModelRetry={onSwitchModelRetry}
       className={message.metadata?.turnSummary ? 'mt-1' : undefined}
     />
   ) : null

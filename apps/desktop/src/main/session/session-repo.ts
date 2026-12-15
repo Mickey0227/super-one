@@ -8,7 +8,7 @@ import { activityHarnessKind, recordSessionStarted, recordMessageCounts } from '
 import { explicitClaudeModelId } from '@superone/claude'
 import { acpAgentIdForHarness, isConcreteHarnessId, resolveLegacyHarnessId } from '@superone/shared/acp-brand'
 import { sealCodexMetadata, sealStreamingTools } from '@superone/shared/content-delta'
-import type { ChatMessage, ChatMessageReplyComment, ContentBlock, EffortLevel, ImageAttachment, ChatMessageContext } from '@superone/shared/agent-types'
+import type { ChatMessage, ChatMessageReplyComment, CodexPermissionPreset, ContentBlock, EffortLevel, ImageAttachment, ChatMessageContext, PermissionMode, SandboxMode } from '@superone/shared/agent-types'
 import { BASE_SESSION_PROVIDER_DEFINITIONS } from '@superone/shared/session-provider-definitions'
 import type { ForkContextMeta } from '@superone/runtime/session/mention-context'
 import type { HarnessId, MessagePersistMode } from './types'
@@ -110,6 +110,9 @@ export interface SessionRecord {
   selectedEffort: EffortLevel | null
   /** Codex Fast mode (service tier id); null means Fast is off for this session. */
   codexServiceTier: string | null
+  permissionMode?: PermissionMode | null
+  sandboxMode?: SandboxMode | null
+  codexPermissionPreset?: CodexPermissionPreset | null
   /**
    * NULL: never stored, so resume treats the history as read.
    * `''`: the latest completion is unread. A message id has been seen.
@@ -161,6 +164,9 @@ interface SessionRow {
   selected_model: string | null
   selected_effort: string | null
   codex_service_tier: string | null
+  permission_mode?: string | null
+  sandbox_mode?: string | null
+  codex_permission_preset?: string | null
   seen_completed_message_id?: string | null
   fork_meta_json?: string | null
 }
@@ -226,6 +232,9 @@ function rowToRecord(row: SessionRow, projectPath: string): SessionRecord {
     selectedModel: storedSelectedModel(harnessId, row.selected_model),
     selectedEffort: (row.selected_effort as EffortLevel | null) ?? null,
     codexServiceTier: row.codex_service_tier ?? null,
+    permissionMode: (row.permission_mode as PermissionMode | null) ?? null,
+    sandboxMode: (row.sandbox_mode as SandboxMode | null) ?? null,
+    codexPermissionPreset: (row.codex_permission_preset as CodexPermissionPreset | null) ?? null,
     seenCompletedMessageId: row.seen_completed_message_id ?? null,
     ...(forkMeta ? { forkMeta } : {}),
   }
@@ -427,6 +436,9 @@ export interface SaveSessionStateInput {
   selectedEffort?: EffortLevel | null
   /** Codex Fast mode (service tier id) picked for this session; null means off. */
   codexServiceTier?: string | null
+  permissionMode?: PermissionMode | null
+  sandboxMode?: SandboxMode | null
+  codexPermissionPreset?: CodexPermissionPreset | null
   /**
    * Provider/agent session id for cold resume (Grok ACP session/load).
    * Written on insert and on conflict when non-null so draft→first-message
@@ -454,9 +466,9 @@ export function saveSessionStateBySid(input: SaveSessionStateInput): void {
     INSERT INTO sessions (
       id, project_id, provider_id, provider, provider_session_id, title, created_at, last_user_message_at,
       is_worktree, git_branch, worktree_path, api_provider_id, acp_agent_id, selected_model, selected_effort,
-      codex_service_tier
+      codex_service_tier, permission_mode, sandbox_mode, codex_permission_preset
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       provider_id = excluded.provider_id,
       provider = excluded.provider,
@@ -496,7 +508,10 @@ export function saveSessionStateBySid(input: SaveSessionStateInput): void {
       selected_effort = excluded.selected_effort,
       -- Same reasoning as selected_effort: turning Fast off is a UI-reachable
       -- clear that sends null, so COALESCE here would resurrect Fast on cold restore.
-      codex_service_tier = excluded.codex_service_tier
+      codex_service_tier = excluded.codex_service_tier,
+      permission_mode = COALESCE(excluded.permission_mode, sessions.permission_mode),
+      sandbox_mode = COALESCE(excluded.sandbox_mode, sessions.sandbox_mode),
+      codex_permission_preset = COALESCE(excluded.codex_permission_preset, sessions.codex_permission_preset)
   `)
 
   const upsertMsg = db.prepare(`
@@ -578,6 +593,9 @@ export function saveSessionStateBySid(input: SaveSessionStateInput): void {
       input.selectedModel ?? null,
       input.selectedEffort ?? null,
       input.codexServiceTier ?? null,
+      input.permissionMode ?? null,
+      input.sandboxMode ?? null,
+      input.codexPermissionPreset ?? null,
     )
     sessionCreatedAt = sessionRow?.created_at ?? now
 
@@ -762,8 +780,8 @@ export function forkSessionRecord(input: ForkSessionRecordInput): void {
       id, project_id, provider_id, provider, provider_session_id, title,
       created_at, last_user_message_at, total_cost_usd, context_tokens,
       is_worktree, git_branch, worktree_path, api_provider_id, acp_agent_id,
-      selected_model, selected_effort, codex_service_tier, usage_counted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      selected_model, selected_effort, codex_service_tier, permission_mode, sandbox_mode, codex_permission_preset, usage_counted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const insMsg = db.prepare(`
     INSERT INTO chat_messages (id, session_id, sort_order, role, status, content_json, created_at, provider_id, metadata_json, usage_counted_at)
@@ -775,7 +793,8 @@ export function forkSessionRecord(input: ForkSessionRecordInput): void {
       input.newId, source.projectId, source.providerId, legacyProvider,
       input.providerSessionId, input.title, now, lastUserAt, source.contextTokens,
       input.worktreePath ? 1 : 0, input.gitBranch, input.worktreePath, source.apiProviderId,
-      source.acpAgentId, source.selectedModel, source.selectedEffort, source.codexServiceTier, now,
+      source.acpAgentId, source.selectedModel, source.selectedEffort, source.codexServiceTier,
+      source.permissionMode ?? null, source.sandboxMode ?? null, source.codexPermissionPreset ?? null, now,
     )
     srcMsgs.forEach((m, i) => {
       insMsg.run(

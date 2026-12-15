@@ -5,7 +5,7 @@
  * host brings its own markdown renderer.
  */
 
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { motion } from 'motion/react'
 import { Check, Copy, Forward, ListChecks, Quote } from 'lucide-react'
@@ -111,6 +111,7 @@ export interface RoomLogPresenterProps {
   offlineBotIds?: ReadonlySet<string>
   /** Members taking a turn now; each replies on its own. */
   replyingBotIds?: readonly string[]
+  streamingReplies?: ReadonlyMap<string, string>
   waitingForUser?: boolean
   /** Mentioned members that did not reply; shown after the message they followed. */
   notices?: readonly RoomNotice[]
@@ -128,12 +129,47 @@ export interface RoomLogPresenterProps {
   onQuote?: (target: RoomQuoteTarget) => void
 }
 
-export function RoomLogPresenter({
+export function RoomLogPresenter({ replyingBotIds, streamingReplies, waitingForUser, ...history }: RoomLogPresenterProps) {
+  const { t } = useTranslation()
+  const { members, messages, renderMarkdown } = history
+  const replying = (replyingBotIds ?? []).map(botId =>
+    members.find(member => member.botId === botId) ?? { botId, name: t('rooms.formerMember'), slug: '' })
+  const last = messages.at(-1)
+  // A room is a forum: a message that mentions nobody starts no turn.
+  const nobodyMentioned = last?.sender.kind === 'user' && last.mentions.length === 0
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5" data-room-log>
+      <RoomHistory {...history} />
+      {replying.map(member => {
+        const text = streamingReplies?.get(member.botId)
+        if (!text) return (
+          <BotWorkingStatusBubble key={member.botId} bot={member} hideAvatar={false} statusText={t('rooms.replying', { name: member.name })} />
+        )
+        const shown = roomDisplayText(text, members)
+        return (
+          <div key={member.botId} data-room-draft={member.botId} className="min-w-0">
+            <BotChatMessageBubble bot={member}>
+              <BotChatBotBubble className="max-w-full">
+                {renderMarkdown ? renderMarkdown(shown) : <p className="whitespace-pre-wrap break-words">{shown}</p>}
+              </BotChatBotBubble>
+            </BotChatMessageBubble>
+          </div>
+        )
+      })}
+      {!replying.length && (waitingForUser || nobodyMentioned) && (
+        <p className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground" role="note" data-room-note={waitingForUser ? 'waiting' : 'no-mention'}>
+          {t(waitingForUser ? 'rooms.waitingForUser' : 'rooms.noMention')}
+        </p>
+      )}
+    </div>
+  )
+}
+
+// Streaming updates should not rebuild markdown and controls for the whole log.
+const RoomHistory = memo(function RoomHistory({
   messages,
   members,
   offlineBotIds,
-  replyingBotIds,
-  waitingForUser,
   notices,
   renderBody,
   renderMarkdown,
@@ -150,7 +186,6 @@ export function RoomLogPresenter({
 }: RoomLogPresenterProps) {
   const { t } = useTranslation()
   const memberOf = (botId: string) => members.find((member) => member.botId === botId) ?? { botId, name: t('rooms.formerMember'), slug: '' }
-  const replying = (replyingBotIds ?? []).map(memberOf)
   const notice = (item: RoomNotice) => (
     <p key={item.id} className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground" role="note" data-room-notice={item.reason}>
       {t(`rooms.notice.${item.reason}`, { name: memberOf(item.botId).name })}
@@ -159,12 +194,9 @@ export function RoomLogPresenter({
   // A notice follows the newest message there was when the turn was given up.
   const noticesAfter = (message: RoomMessage, next: RoomMessage | undefined) =>
     (notices ?? []).filter((item) => item.afterSeq >= message.seq && (!next || item.afterSeq < next.seq)).map(notice)
-  const last = messages.at(-1)
-  // A room is a forum: a message that mentions nobody starts no turn.
-  const nobodyMentioned = last?.sender.kind === 'user' && last.mentions.length === 0
   const dateSeparatorAt = useMemo(() => dateSeparators(messages, Date.now()), [messages])
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-room-log>
+    <>
       {messages.length === 0 && <p className="py-12 text-center text-sm text-muted-foreground">{t('rooms.empty')}</p>}
       {messages.map((message, index) => {
         const prev = index > 0 ? messages[index - 1] : undefined
@@ -376,14 +408,6 @@ export function RoomLogPresenter({
         )
       })}
       {messages.length === 0 && (notices ?? []).map(notice)}
-      {replying.map((member) => (
-        <BotWorkingStatusBubble key={member.botId} bot={member} hideAvatar={false} statusText={t('rooms.replying', { name: member.name })} />
-      ))}
-      {!replying.length && (waitingForUser || nobodyMentioned) && (
-        <p className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground" role="note" data-room-note={waitingForUser ? 'waiting' : 'no-mention'}>
-          {t(waitingForUser ? 'rooms.waitingForUser' : 'rooms.noMention')}
-        </p>
-      )}
-    </div>
+    </>
   )
-}
+})

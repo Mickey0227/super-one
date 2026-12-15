@@ -424,6 +424,9 @@ export type PersistedSessionState = {
   selectedEffort?: EffortLevel | null
   /** Codex Fast mode (service tier id); null means Fast is off for this session. */
   codexServiceTier?: string | null
+  permissionMode?: PermissionMode | null
+  sandboxMode?: SandboxMode | null
+  codexPermissionPreset?: CodexPermissionPreset | null
   title?: string | null
   remoteController?: SessionRemoteControllerInfo | null
 }

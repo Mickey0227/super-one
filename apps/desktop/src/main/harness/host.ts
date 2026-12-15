@@ -176,6 +176,8 @@ export const desktopHarnessResolver: HarnessRuntimeResolver = {
       return null
     }
     if (id === 'codex') {
+      const fromEnv = envBinary('SUPERONE_CODEX_BINARY')
+      if (fromEnv) return { command: fromEnv, source: 'env' }
       const managed = resolveManagedFromHome('codex')
       if (managed) {
         const ver = readCurrentPointer(managedHarnessPrefix(resolveHarnessHomeRoot(), 'codex'))
@@ -188,8 +190,6 @@ export const desktopHarnessResolver: HarnessRuntimeResolver = {
       }
       const bundled = resolveBundledCodexNative()
       if (bundled) return { command: bundled, source: 'bundled-platform-package' }
-      const fromEnv = envBinary('SUPERONE_CODEX_BINARY')
-      if (fromEnv) return { command: fromEnv, source: 'env' }
       const fromPath = resolveExternalCommand(undefined, ['codex']) ?? findSystemCodexCli()
       if (fromPath) return { command: fromPath, source: 'path' }
       return null

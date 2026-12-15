@@ -12,6 +12,7 @@ import { ChatFloatDropOverlay } from '@/components/activity/ChatFloatDropOverlay
 import { useActivityPanelOnScreen } from '@/hooks/useActivityPanelOnScreen'
 import { SideChatConfirmDialog } from '@/components/chat/SideChatConfirmDialog'
 import { RoomPane } from '@/components/rooms/RoomPane'
+import { ProjectGroupPane } from '@/components/project-groups/ProjectGroupPane'
 import { useRooms } from '@/components/rooms/use-rooms'
 import { IdentityMigrationDialog } from '@/components/IdentityMigrationDialog'
 import { openBrowserTab, openBotHomeTab, openRoomHomeTab, roomLayoutKey, getDockApi, beginMosaicRecording, replayMosaicOpenedPanels } from '@/lib/activity/activity-panel-api'
@@ -137,6 +138,7 @@ function AppContent(): React.JSX.Element {
   const activeBot = useActiveBot()
   const isBotSession = isBotDmSession(activeBot, sessionId)
   const openRoomId = useAppStore((s) => s.openRoomId)
+  const openProjectGroupId = useAppStore((s) => s.openProjectGroupId)
   const experimentalBotsEnabled = useAppStore((s) => Boolean(s.experimentalBotsEnabled))
   const isRoomActive = Boolean(openRoomId && experimentalBotsEnabled)
   const rooms = useRooms(isRoomActive)
@@ -814,7 +816,7 @@ function AppContent(): React.JSX.Element {
             className="shrink-0 transition-[width] duration-300 ease-in-out"
             style={{ width: chatHeaderSpacerWidth }}
           />
-          <HeaderTitle sessionId={sessionId} folderPath={currentFolder} roomName={isRoomActive ? (activeRoom?.name ?? t('common.loading')) : null} />
+          {!openProjectGroupId && <HeaderTitle sessionId={sessionId} folderPath={currentFolder} roomName={isRoomActive ? (activeRoom?.name ?? t('common.loading')) : null} />}
 
           <div className="flex-1" />
 
@@ -912,7 +914,9 @@ function AppContent(): React.JSX.Element {
         {/* Content */}
         <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
           {!liquidGlass && (compactMiniShell || mosaicMode !== 'mosaic') && <div data-mod-edge-fade="" className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-linear-to-b from-card to-transparent" />}
-          {isRoomActive && openRoomId ? (
+          {openProjectGroupId ? (
+            <ProjectGroupPane id={openProjectGroupId} markRead={!(activityFillsWindow && !inMiniWindow)} />
+          ) : isRoomActive && openRoomId ? (
             <RoomPane roomId={openRoomId} markRead={!(activityFillsWindow && !inMiniWindow)} />
           ) : (
             <CodingWorkspace mosaicMode={mosaicMode} compact={compactMiniShell} />

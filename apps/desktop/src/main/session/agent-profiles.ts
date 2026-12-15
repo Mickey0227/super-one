@@ -176,7 +176,7 @@ export function profileResources(
         : defaultModel?.defaultReasoningEffort && supported.includes(defaultModel.defaultReasoningEffort)
           ? defaultModel.defaultReasoningEffort
           : supported[supported.length - 1]
-      defaultFastMode = preferences.codex.defaultFastMode && !!findCodexFastServiceTier(defaultModel)
+      defaultFastMode = (preferences.codex.defaultFastMode || defaultModel?.defaultServiceTier === 'fast') && !!findCodexFastServiceTier(defaultModel)
     } else {
       defaultModel = models.find((model) => model.isDefault) ?? models[0]
       const supported = defaultModel?.supportedEffortLevels ?? []

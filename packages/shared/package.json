@@ -18,6 +18,7 @@
       "types": "./src/composer-api.d.ts"
     },
     "./i18n": "./src/i18n/index.ts",
+    "./project-groups": "./src/project-groups.ts",
     "./i18n/*": "./src/i18n/*.ts",
     "./platform-registry": "./src/platform-registry/index.ts",
     "./platform-registry/*": "./src/platform-registry/*.ts",

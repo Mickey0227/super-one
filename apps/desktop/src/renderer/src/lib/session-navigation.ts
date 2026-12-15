@@ -23,6 +23,7 @@ export function watchSessionNavigation(signal?: AbortSignal) {
   const request = ++generation
   const source = selection()
   const view = useAppStore.getState().view
+  const projectGroup = useAppStore.getState().openProjectGroupId
   const mosaic = useMosaicStore.getState()
   let changed = false
   let committing = false
@@ -34,7 +35,7 @@ export function watchSessionNavigation(signal?: AbortSignal) {
   }
   const check = () => {
     const nextView = useAppStore.getState().view
-    if ((!committing && selection() !== source) || (nextView !== view && !(committing && nextView === 'main')) || changedMosaic()) changed = true
+    if ((!committing && (selection() !== source || useAppStore.getState().openProjectGroupId !== projectGroup)) || (nextView !== view && !(committing && nextView === 'main')) || changedMosaic()) changed = true
     if (committing && expected) {
       const current = selection()
       if (current === expected) reached = true
@@ -96,6 +97,7 @@ export async function navigateToSession(ref: SessionRef, options: { signal?: Abo
     useMosaicStore.getState().focusOrReplaceFocused(target.projectPath, ref.sessionId, { navigate: false })
     // An open Bot Group covers the chat and keeps its own tabs: showing the session leaves it.
     if (useAppStore.getState().openRoomId) useAppStore.getState().setOpenRoomId(null)
+    if (useAppStore.getState().openProjectGroupId) useAppStore.getState().setOpenProjectGroupId(null)
     useAppStore.getState().navigateTo('main')
     return { status: 'applied' as const, target }
   } finally {
