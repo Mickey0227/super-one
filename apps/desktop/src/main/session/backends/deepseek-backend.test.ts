@@ -7,7 +7,12 @@ const { createAgentMock, approvalRouters } = vi.hoisted(() => ({
   approvalRouters: new Map<string, (request: unknown) => Promise<string>>(),
 }))
 
+const listModelsMock = vi.fn(async () => [] as Array<{ id: string; reasoningEfforts: string[] }>)
+const resolveModelEffortsMock = vi.fn(async (_provider: string, _model: string): Promise<string[] | null> => null)
 const setPermissionPresetMock = vi.fn()
+const flushSessionMock = vi.fn(async (_sessionId: string) => {})
+const mirrorWriteBack = vi.fn()
+const nativeMirrorPaths: string[] = []
 const userSkillsMock = vi.fn(async () => [] as unknown[])
 const skillChangeListeners = new Set<() => void>()
 const onSkillsChange = (listener: () => void) => {
@@ -23,10 +28,25 @@ vi.mock('../../logger', () => ({
 vi.mock('../../deepseek/deepseek-runtime-host', () => ({
   DEEPSEEK_DEFAULT_PROVIDER: 'deepseek-official',
   DEEPSEEK_DEFAULT_MODEL: 'deepseek-v4-pro',
-  getDeepseekRuntime: async () => ({ createAgent: createAgentMock, setPermissionPreset: setPermissionPresetMock, setPlanMode: vi.fn(), stopBackgroundWork: vi.fn(), userSkills: userSkillsMock, onSkillsChange }),
+  deepseekSessionsRoot: () => '/isolated',
+  getDeepseekRuntime: async () => ({ createAgent: createAgentMock, listModels: listModelsMock, resolveModelEfforts: resolveModelEffortsMock, setPermissionPreset: setPermissionPresetMock, setPlanMode: vi.fn(), stopBackgroundWork: vi.fn(), userSkills: userSkillsMock, onSkillsChange, flushSession: flushSessionMock }),
   registerApprovalRouter: (sessionId: string, router: (request: unknown) => Promise<string>) => {
     approvalRouters.set(sessionId, router)
     return () => approvalRouters.delete(sessionId)
+  },
+}))
+
+vi.mock('../../project-groups/native-dsh-sessions', () => ({
+  NativeDshMirror: class {
+    private pending = Promise.resolve()
+    constructor(_root: string, _cwd: string, _providerId: string, path: string) { nativeMirrorPaths.push(path) }
+    async refresh() {}
+    settled() { return this.pending }
+    writeBack(flush: () => Promise<void>) {
+      mirrorWriteBack()
+      this.pending = this.pending.then(flush)
+      return this.pending
+    }
   },
 }))
 
@@ -43,6 +63,7 @@ vi.mock('../../mcp/automation-harness-gate', () => ({
 }))
 
 import { DeepseekBackend } from './deepseek-backend'
+import { registerNativeDshPathResolver } from '../../project-groups/native-dsh-link'
 
 function makeOpts(overrides: Partial<BackendStartOptions> = {}): BackendStartOptions {
   return {
@@ -65,7 +86,7 @@ interface FakeAgent {
 
 function installFakeAgent(): FakeAgent {
   const state: FakeAgent = { sent: [], routes: [], cancelled: 0, disposed: 0 }
-  createAgentMock.mockImplementation(async (options: { sessionId: string }) => ({
+  createAgentMock.mockImplementation(async (options: { sessionId: string; onEvent: (event: AgentEvent) => void }) => ({
     sessionId: options.sessionId,
     sendText: (text: string) => state.sent.push(text),
     setRoute: (route: Record<string, string>) => state.routes.push(route),
@@ -81,6 +102,43 @@ describe('DeepseekBackend', () => {
   beforeEach(() => {
     createAgentMock.mockReset()
     approvalRouters.clear()
+  })
+
+  it('drains idle writeback before disposing the agent and ignores idle after a link is removed', async () => {
+    const fake = installFakeAgent()
+    const backend = new DeepseekBackend()
+    let path: string | undefined = '/native/first'
+    registerNativeDshPathResolver(() => path)
+    nativeMirrorPaths.length = 0
+    mirrorWriteBack.mockClear()
+    let finishFlush!: () => void
+    const flush = new Promise<void>((resolve) => { finishFlush = resolve })
+    flushSessionMock.mockImplementationOnce(() => flush)
+    const options = makeOpts({ providerSessionId: 'native-id' })
+    try {
+      await backend.start(options)
+      const first = createAgentMock.mock.lastCall![0]
+      first.onEvent({ type: 'status_change', status: 'idle' })
+      const releasing = backend.releaseRuntime('idle')
+      await vi.waitFor(() => expect(flushSessionMock).toHaveBeenCalledWith('native-id'))
+      expect(fake.disposed).toBe(0)
+      finishFlush()
+      await releasing
+      expect(fake.disposed).toBe(1)
+
+      path = '/native/second'
+      await backend.send({ content: 'second turn' })
+      expect(nativeMirrorPaths).toEqual(['/native/first', '/native/second'])
+      const second = createAgentMock.mock.lastCall![0]
+      first.onEvent({ type: 'status_change', status: 'idle' })
+      path = undefined
+      second.onEvent({ type: 'status_change', status: 'idle' })
+      expect(mirrorWriteBack).toHaveBeenCalledTimes(1)
+    } finally {
+      finishFlush()
+      registerNativeDshPathResolver(undefined)
+      await backend.close()
+    }
   })
 
   it('publishes the session skill catalog at start and on every change', async () => {
@@ -316,5 +374,70 @@ describe('dsh system prompt append', () => {
     expect(createAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ systemPromptAppend: 'Review only.\n\nCollaboration protocol' }),
     )
+  })
+})
+
+describe('dsh reasoning effort fallback on group turns', () => {
+  it('applies opts.effort on send when request.effort is omitted and supported by the model', async () => {
+    const agent = installFakeAgent()
+    listModelsMock.mockResolvedValueOnce([{ id: 'deepseek-v4-pro', reasoningEfforts: ['off', 'low', 'high', 'max'] }])
+
+    const backend = new DeepseekBackend()
+    await backend.start(makeOpts({ effort: 'high' }))
+    agent.routes.length = 0
+
+    await backend.send({ content: 'hello from group' })
+
+    expect(agent.routes).toContainEqual({ reasoningEffort: 'high' })
+  })
+
+  it('skips stale unsupported opts.effort when the model does not advertise it', async () => {
+    const agent = installFakeAgent()
+    listModelsMock.mockResolvedValueOnce([{ id: 'deepseek-v4-pro', reasoningEfforts: ['off', 'low', 'high', 'max'] }])
+
+    const backend = new DeepseekBackend()
+    await backend.start(makeOpts({ effort: 'medium' }))
+    agent.routes.length = 0
+
+    await backend.send({ content: 'hello from group' })
+
+    expect(agent.routes).not.toContainEqual({ reasoningEffort: 'medium' })
+  })
+
+  it('uses resolveModelEfforts when listModels is empty to reject stale medium on both opts and request', async () => {
+    const agent = installFakeAgent()
+    listModelsMock.mockResolvedValueOnce([])
+    resolveModelEffortsMock.mockResolvedValue(['off', 'low', 'high', 'max'])
+
+    const backend = new DeepseekBackend()
+    await backend.start(makeOpts({ effort: 'medium' }))
+    agent.routes.length = 0
+
+    await backend.send({ content: 'hello', effort: 'medium' })
+
+    expect(agent.routes).not.toContainEqual({ reasoningEffort: 'medium' })
+    resolveModelEffortsMock.mockReset().mockResolvedValue(null)
+  })
+
+  it('heals a resumed session whose durable log already holds an unsupported reasoningEffort', async () => {
+    const state: FakeAgent = { sent: [], routes: [], cancelled: 0, disposed: 0 }
+    createAgentMock.mockImplementationOnce(async (options: { sessionId: string }) => ({
+      sessionId: options.sessionId,
+      sendText: (text: string) => state.sent.push(text),
+      currentRoute: () => ({ provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'medium' }),
+      setRoute: (route: Record<string, string | null>) => state.routes.push(route as Record<string, string>),
+      cancel: () => { state.cancelled += 1 },
+      whenIdle: async () => {},
+      status: () => 'idle' as const,
+      dispose: async () => { state.disposed += 1 },
+    }))
+    listModelsMock.mockResolvedValueOnce([])
+    resolveModelEffortsMock.mockResolvedValue(['off', 'low', 'high', 'max'])
+
+    const backend = new DeepseekBackend()
+    await backend.start(makeOpts({ providerSessionId: 'existing-id', effort: 'medium' }))
+
+    expect(state.routes).toContainEqual({ reasoningEffort: null })
+    resolveModelEffortsMock.mockReset().mockResolvedValue(null)
   })
 })

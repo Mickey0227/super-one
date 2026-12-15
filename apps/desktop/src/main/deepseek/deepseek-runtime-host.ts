@@ -17,6 +17,14 @@ import { ensurePtcNodeLauncher } from './deepseek-ptc-launcher'
 /** The preset a session composes with when the user has not picked one. */
 export const DEFAULT_DSH_AGENT_PRESET = 'standard'
 
+export function deepseekSessionsRoot(): string {
+  return join(app.getPath('userData'), 'deepseek-sessions')
+}
+
+export function deepseekAttachmentsHome(): string {
+  return join(app.getPath('userData'), 'deepseek-attachments')
+}
+
 /**
  * Where third-party dsh plugins the user installed live.
  *
@@ -142,14 +150,14 @@ export function getDeepseekRuntime(): Promise<DeepseekRuntime> {
         // Harness identity stays on; SuperOne additions ride the persona field
         // (docs/harness/dsh/deepseek-harness-integration.md §12.1).
         persona: '',
-        persistenceRoot: join(app.getPath('userData'), 'deepseek-sessions'),
+        persistenceRoot: deepseekSessionsRoot(),
         // Passed explicitly because `dsh-attachment-local` otherwise follows
         // `DSH_HOME` and then `~/.dsh`, and SuperOne runs with no dsh home (D3).
         // The store keeps content-addressed image bytes: what `read_image` puts
         // away, what the trajectory inspector reads back, and what a multimodal
         // model route would be sent. It sits under `userData` for the same reason
         // the session logs do — the app directory is read-only once packaged.
-        attachmentHome: join(app.getPath('userData'), 'deepseek-attachments'),
+        attachmentHome: deepseekAttachmentsHome(),
         presetRoot: shippedPresetRoot(),
         subagentModelSelection: readAppSettings().dshSubagentModelSelection,
         defaultPreset: DEFAULT_DSH_AGENT_PRESET,

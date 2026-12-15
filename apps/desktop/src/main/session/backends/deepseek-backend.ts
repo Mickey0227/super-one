@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
 import {
   displayToolName,
   dshEffortFromSuperone,
@@ -28,12 +29,17 @@ import { runInLocalCallScope } from '../../mcp/artifact-registry'
 import {
   DEEPSEEK_DEFAULT_MODEL as DEFAULT_MODEL,
   DEEPSEEK_DEFAULT_PROVIDER as DEFAULT_PROVIDER,
+  deepseekSessionsRoot,
   getDeepseekRuntime,
   registerApprovalRouter,
 } from '../../deepseek/deepseek-runtime-host'
 import type { BackendCommand, BackendEvent, BackendStartOptions, HarnessId, SendDelivery, SessionBackend } from '../types'
 import { QueuedUserMessageQueue } from '../queued-user-message-queue'
 import { DeepseekQuestions } from './deepseek-questions'
+import { nativeDshPathForSession, reservedNativeDshSessionId } from '../../project-groups/native-dsh-link'
+import { clearNativeDshWritebackDeferred, markNativeDshWritebackDeferred } from '../../project-groups/native-dsh-writeback-status'
+import { dshHomeOfSession, syncDshWorkspace } from '../../project-groups/native-dsh-workspace'
+import type { NativeDshMirror } from '../../project-groups/native-dsh-sessions'
 
 interface DeepseekConfig {
   provider?: string
@@ -93,6 +99,8 @@ export class DeepseekBackend implements SessionBackend {
   /** The shared tree, held once an agent exists so sync queries can reach it. */
   private runtime: DeepseekRuntime | null = null
   private startPromise: Promise<DeepseekAgentHandle> | null = null
+  private nativeMirror: NativeDshMirror | undefined
+  private nativeMirrorPath: string | undefined
   private opts: BackendStartOptions | null = null
   private permissionMode: PermissionMode = 'default'
   private unregisterApproval: (() => void) | null = null
@@ -116,12 +124,16 @@ export class DeepseekBackend implements SessionBackend {
   private providerSessionListeners = new Set<(id: string) => void>()
   private permissionModeListeners = new Set<(mode: PermissionMode) => void>()
   private activeProviderModelIds: Set<string> | null = null
+  private activeModelEfforts: Map<string, Set<string>> | null = null
+  private activeProviderId: string | null = null
+  private activeModelId: string | null = null
 
   hasActiveRuntime(): boolean {
     return Boolean(this.agent || this.startPromise)
   }
 
   async releaseRuntime(_reason: 'idle'): Promise<void> {
+    if (this.startPromise) await this.startPromise.catch(() => null)
     await this.teardownAgent()
   }
 
@@ -132,8 +144,42 @@ export class DeepseekBackend implements SessionBackend {
   }
 
   async rebuild(opts: BackendStartOptions): Promise<void> {
+    if (this.startPromise) await this.startPromise.catch(() => null)
     await this.teardownAgent()
+    this.nativeMirror = undefined
+    this.nativeMirrorPath = undefined
     await this.start(opts)
+  }
+
+  private async refreshNativeMirror(opts: BackendStartOptions, providerSessionId: string): Promise<void> {
+    const externalPath = nativeDshPathForSession(opts.sessionId)
+    try {
+      if (this.nativeMirror && this.nativeMirrorPath !== externalPath) {
+        await this.nativeMirror.settled()
+        this.nativeMirror = undefined
+        this.nativeMirrorPath = undefined
+      }
+      if (!externalPath) return
+      if (!this.nativeMirror) {
+        const { NativeDshMirror } = await import('../../project-groups/native-dsh-sessions')
+        const sessionsRoot = deepseekSessionsRoot()
+        this.nativeMirror = new NativeDshMirror(sessionsRoot, opts.cwd, providerSessionId, externalPath, {
+          publishNew: reservedNativeDshSessionId(opts.sessionId, externalPath) === providerSessionId,
+          localAttachmentHome: join(dirname(sessionsRoot), 'deepseek-attachments'),
+          onSynced: async (path) => {
+            const home = dshHomeOfSession(path)
+            if (home) await syncDshWorkspace(home, opts.projectPath, basename(opts.projectPath), providerSessionId)
+          },
+          // A DSH client holding the session open blocks the writeback until it
+          // lets go. The member keeps both copies, so surface it as a status
+          // instead of leaving the user to wonder why the session looks stale.
+          onWritebackDeferred: () => markNativeDshWritebackDeferred(opts.sessionId),
+          onWritebackSettled: () => clearNativeDshWritebackDeferred(opts.sessionId),
+        })
+        this.nativeMirrorPath = externalPath
+      }
+      await this.nativeMirror.refresh(() => this.teardownAgent())
+    } catch (error) { log.warn('[deepseek] Native session refresh deferred: %s', String(error)) }
   }
 
   prewarm(opts: BackendStartOptions): void {
@@ -147,6 +193,46 @@ export class DeepseekBackend implements SessionBackend {
     return !this.activeProviderModelIds || this.activeProviderModelIds.size === 0 || this.activeProviderModelIds.has(model)
   }
 
+  private async supportedEffortsFor(
+    runtime: DeepseekRuntime,
+    provider: string,
+    model: string,
+  ): Promise<Set<string> | null> {
+    const cached = this.activeModelEfforts?.get(model)
+    if (cached && cached.size > 0) return cached
+    if (typeof runtime.resolveModelEfforts === 'function') {
+      const resolved = await runtime.resolveModelEfforts(provider, model)
+      if (resolved !== null) {
+        const set = new Set(resolved)
+        this.activeModelEfforts ??= new Map()
+        this.activeModelEfforts.set(model, set)
+        return set
+      }
+    }
+    if (this.activeModelEfforts?.has(model)) return this.activeModelEfforts.get(model)!
+    return null
+  }
+
+  private async syncReasoningEffort(
+    agent: DeepseekAgentHandle,
+    runtime: DeepseekRuntime,
+    provider: string,
+    model: string,
+    desiredEffort: string | null | undefined,
+    clearWhenDefault: boolean,
+  ): Promise<void> {
+    const mapped = dshEffortFromSuperone(desiredEffort)
+    const supported = await this.supportedEffortsFor(runtime, provider, model)
+    if (mapped && (!supported || supported.has(mapped))) {
+      agent.setRoute({ reasoningEffort: mapped })
+      return
+    }
+    const recorded = agent.currentRoute?.()?.reasoningEffort
+    if (recorded && ((supported && !supported.has(recorded)) || (clearWhenDefault && !desiredEffort))) {
+      agent.setRoute({ reasoningEffort: null })
+    }
+  }
+
   private async resolveModelForProvider(
     runtime: DeepseekRuntime,
     provider: string,
@@ -157,6 +243,9 @@ export class DeepseekBackend implements SessionBackend {
       ? await runtime.listModels(provider).catch(() => [])
       : []
     this.activeProviderModelIds = new Set(models.map((m) => m.id))
+    this.activeModelEfforts = models.length > 0
+      ? new Map(models.map((m) => [m.id, new Set(m.reasoningEfforts ?? [])]))
+      : null
     if (models.length === 0 || this.activeProviderModelIds.has(candidate)) return candidate
     if (fallback && this.activeProviderModelIds.has(fallback)) return fallback
     return models[0]!.id
@@ -176,16 +265,19 @@ export class DeepseekBackend implements SessionBackend {
       const model = await this.resolveModelForProvider(runtime, provider, requestedModel, config.defaultModel)
       // The dsh session id doubles as our provider session id, so cold resume
       // finds the persisted JSONL log by the same identity.
-      const providerSessionId = opts.providerSessionId ?? randomUUID()
+      const providerSessionId = opts.providerSessionId
+        ?? reservedNativeDshSessionId(opts.sessionId, nativeDshPathForSession(opts.sessionId)) ?? randomUUID()
       // Keyed on the SuperOne session id: that is the identity the tools act
       // on (session_rename, widget_show, …), not dsh's own session id.
       const superoneSessionId = opts.sessionId
+      await this.refreshNativeMirror(opts, providerSessionId)
 
       this.unregisterApproval = registerApprovalRouter(
         providerSessionId,
         (request) => this.askPermission(request),
       )
 
+      let createdAgent: DeepseekAgentHandle | undefined
       const agent = await runtime.createAgent({
         sessionId: providerSessionId,
         cwd: opts.cwd,
@@ -229,10 +321,17 @@ export class DeepseekBackend implements SessionBackend {
         askUser: (question, signal) => this.questions.ask(question, signal),
         ...(opts.systemPromptAppend ? { systemPromptAppend: opts.systemPromptAppend } : {}),
         onEvent: (event) => {
+          if (createdAgent && this.agent !== createdAgent) return
+          if (createdAgent && event.type === 'status_change' && event.status === 'idle') {
+            if (this.nativeMirror && this.nativeMirrorPath === nativeDshPathForSession(superoneSessionId)) {
+              void this.nativeMirror.writeBack(() => runtime.flushSession(providerSessionId))
+            }
+          }
           this.emit(event)
           if (event.type === 'status_change' && event.status === 'idle') this.queuedMessages.flush()
         },
       })
+      createdAgent = agent
       // SuperOne's mode is the source of truth: a resumed log may still hold
       // the plan mode an earlier mode switch left behind.
       runtime.setPlanMode(providerSessionId, this.permissionMode === 'plan')
@@ -242,12 +341,21 @@ export class DeepseekBackend implements SessionBackend {
           model,
         })
       }
+      this.activeProviderId = provider
+      this.activeModelId = model
+      await this.syncReasoningEffort(agent, runtime, provider, model, opts.effort, true)
       // Creation synced from a fresh read; the watch covers the other case —
       // a config edit that lands while this session is already running.
       trackDshMcpConfig(opts.cwd)
 
       this.agent = agent
       this.runtime = runtime
+      // A newly exported group member can be reopened by the same backend
+      // before SessionManager supplies fresh start options from the database.
+      if (!opts.providerSessionId && this.opts === opts && this.nativeMirrorPath
+        && reservedNativeDshSessionId(opts.sessionId, this.nativeMirrorPath) === providerSessionId) {
+        this.opts = { ...opts, providerSessionId }
+      }
       this.watchSkills(runtime, providerSessionId)
       this.emit({ type: 'provider_session_id', providerSessionId })
       for (const callback of this.providerSessionListeners) callback(providerSessionId)
@@ -295,12 +403,21 @@ export class DeepseekBackend implements SessionBackend {
     const agent = this.agent
     this.agent = null
     this.activeProviderModelIds = null
+    this.activeModelEfforts = null
+    this.activeProviderId = null
+    this.activeModelId = null
+    // Pending writeback uses the runtime record to flush its buffered events.
+    await this.nativeMirror?.settled()
     await agent?.dispose()
   }
 
   async send(request: SendMessageRequest, delivery?: SendDelivery): Promise<void> {
-    const agent = await this.ensureAgent()
+    let agent = await this.ensureAgent()
     if (this.queuedMessages.intercept(request, delivery)) return
+    if (agent.status() === 'idle' && this.opts && (this.nativeMirror || nativeDshPathForSession(this.opts.sessionId))) {
+      await this.refreshNativeMirror(this.opts, agent.sessionId)
+      if (!this.agent) agent = await this.ensureAgent()
+    }
     // `/compact` is not a prompt: it drives `ctx.compaction.compactNow()` and
     // opens no turn. Intercepted here rather than mounting dsh's own
     // `command-compact` row, because SuperOne owns the slash surface.
@@ -310,13 +427,21 @@ export class DeepseekBackend implements SessionBackend {
     }
     if (request.model && this.isKnownModelForActiveProvider(request.model)) {
       agent.setRoute({ model: request.model })
+      this.activeModelId = request.model
     }
     // An effort DeepSeek does not implement is dropped rather than aliased: the
     // adapter rejects an unsupported id with `UNSUPPORTED_REASONING_EFFORT`
     // before any provider I/O, so a stale `medium` off another harness would
     // otherwise fail the whole turn.
-    const reasoningEffort = dshEffortFromSuperone(request.effort)
-    if (reasoningEffort) agent.setRoute({ reasoningEffort })
+    const providerId = this.activeProviderId ?? DEFAULT_PROVIDER
+    const modelId = this.activeModelId ?? DEFAULT_MODEL
+    const requestedEffort = request.effort ?? this.opts?.effort
+    if (this.runtime) {
+      await this.syncReasoningEffort(agent, this.runtime, providerId, modelId, requestedEffort, false)
+    } else {
+      const reasoningEffort = dshEffortFromSuperone(requestedEffort)
+      if (reasoningEffort) agent.setRoute({ reasoningEffort })
+    }
     // Images ride the same call as the text. `sendText` commits them to dsh's
     // durable attachment store before it queues anything, and rejects — having
     // stored nothing — when an attachment is unusable, the store is absent, or
@@ -377,7 +502,10 @@ export class DeepseekBackend implements SessionBackend {
   async close(): Promise<void> {
     this.queuedMessages.clear()
     this.opts = null
+    if (this.startPromise) await this.startPromise.catch(() => null)
     await this.teardownAgent()
+    this.nativeMirror = undefined
+    this.nativeMirrorPath = undefined
     this.listeners.clear()
     this.providerSessionListeners.clear()
     this.permissionModeListeners.clear()
@@ -388,6 +516,7 @@ export class DeepseekBackend implements SessionBackend {
     // In place: the runtime rewrites the route on the next request instead of
     // rebuilding the agent (AgentOptions is create-time and readonly).
     this.agent?.setRoute({ model })
+    this.activeModelId = model
     if (this.opts) this.opts.model = model
   }
 

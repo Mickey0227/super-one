@@ -165,7 +165,8 @@ export interface DeepseekAgentHandle {
    * The selection is recorded in the session log before the next step, so it
    * survives resume and is captured consistently for prompt assembly/retries.
    */
-  setRoute(route: { provider?: string; model?: string; reasoningEffort?: string }): void
+  setRoute(route: { provider?: string; model?: string; reasoningEffort?: string | null }): void
+  currentRoute?(): { provider: string; model: string; reasoningEffort?: string } | undefined
   whenIdle(): Promise<void>
   status(): 'idle' | 'running'
   dispose(): Promise<void>
@@ -746,6 +747,16 @@ export class DeepseekRuntime {
     }))
   }
 
+  /** Exact reasoning efforts one `(provider, model)` route accepts, via `resolveModelInfo` (no advisory listing). */
+  async resolveModelEfforts(provider: string, model: string): Promise<string[] | null> {
+    try {
+      const info = await this.bridge.llm.resolveModelInfo(provider, model)
+      return info.reasoning?.efforts.map((effort) => effort.id) ?? []
+    } catch {
+      return null
+    }
+  }
+
   async createAgent(options: CreateDeepseekAgentOptions): Promise<DeepseekAgentHandle> {
     const agents = this.bridge.agents
 
@@ -832,13 +843,23 @@ export class DeepseekRuntime {
       cancel() {
         record.agent.cancel({ kind: 'user' })
       },
+      currentRoute() {
+        const current = record.agent.model.current()
+        return current ? { provider: current.provider, model: current.model, ...(current.reasoningEffort !== undefined ? { reasoningEffort: current.reasoningEffort } : {}) } : undefined
+      },
       setRoute(route) {
         const current = record.agent.model.current() ?? { provider: options.provider, model: options.model }
+        const { reasoningEffort: currentEffort, ...base } = current
+        const nextEffort = route.reasoningEffort === null
+          ? undefined
+          : route.reasoningEffort !== undefined
+            ? ReasoningEffortId(route.reasoningEffort)
+            : currentEffort
         record.agent.model.select({
-          ...current,
+          ...base,
           ...(route.provider !== undefined ? { provider: route.provider } : {}),
           ...(route.model !== undefined ? { model: route.model } : {}),
-          ...(route.reasoningEffort !== undefined ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
+          ...(nextEffort !== undefined ? { reasoningEffort: nextEffort } : {}),
         })
       },
       whenIdle: () => record.agent.whenIdle(),
@@ -1369,6 +1390,16 @@ export class DeepseekRuntime {
     const report = await this.plugins.sync()
     this.onPluginMount?.(report)
     return report
+  }
+
+  /**
+   * Flush any buffered durable session events for one live session to disk.
+   * Used before reading or mirroring the underlying JSONL artifact.
+   */
+  async flushSession(sessionId: string): Promise<void> {
+    const record = this.records.get(sessionId)
+    if (!record) return
+    await this.bridge.get('sessions')?.flush(record.agent.session)
   }
 
   async dispose(): Promise<void> {

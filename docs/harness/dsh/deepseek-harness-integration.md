@@ -108,6 +108,22 @@ has opened. Erroring preset rows remain visible with their failure reason.
 Model/effort changes use durable `agent.model.select()` before the next step;
 request-waterfall overrides no longer control the captured step route.
 
+### Native project groups
+
+SuperOne reserves a `session-<uuid>` identity and the SDK's canonical
+`generationLogPath` for each new DSH group member. On idle it flushes the
+local log and publishes it under `DSH_HOME` or the default `~/.dsh`. The SDK
+`SessionWriteLease` protects log publication. The mirror keeps both logs when
+the native app and SuperOne have diverged. A missing or inaccessible native
+home leaves the local session usable.
+
+The workspace registry uses public v2 `storages/workspace.json`. Group saves
+register the project, and successful native log publication records the
+session ID. Updates preserve existing order and fields. SuperOne serializes its
+own updates and rechecks the original file contents before atomic replacement.
+If the native client has the registry open, refresh timing depends on that
+client. An unfinished native mutation or invalid index defers the update.
+
 ## 8. Permission presets and sandbox
 
 | Displayed preset | Shared carrier | Sandbox | Approval |

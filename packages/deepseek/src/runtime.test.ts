@@ -134,6 +134,22 @@ describe('deepseek runtime end-to-end (mock adapter)', () => {
     // second call this method makes.
     expect(model.reasoningEfforts).toEqual(['off', 'low', 'high', 'max'])
     expect(model.defaultReasoningEffort).toBe('high')
+    await expect(runtime.resolveModelEfforts('deepseek-official', 'deepseek-v4-pro')).resolves.toEqual([
+      'off', 'low', 'high', 'max',
+    ])
+
+    const agent = await runtime.createAgent({
+      sessionId: randomUUID(),
+      cwd: mkdtempSync(join(tmpdir(), 'dsh-route-')),
+      provider: 'deepseek-official',
+      model: 'deepseek-v4-pro',
+      onEvent: () => {},
+    })
+    agent.setRoute({ reasoningEffort: 'low' })
+    expect(agent.currentRoute?.()).toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: 'low' })
+    agent.setRoute({ reasoningEffort: null })
+    expect(agent.currentRoute?.()).toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
+    await agent.dispose()
 
     await runtime.dispose()
   })
