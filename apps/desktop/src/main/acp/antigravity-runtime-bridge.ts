@@ -10,8 +10,14 @@ import type { PermissionMode } from '@superone/shared/agent-types'
 import { ANTIGRAVITY_AUTH_REQUIRED } from '@superone/shared/antigravity-auth'
 import { resolveDesktopAntigravityLaunch } from '../harness/antigravity-launch'
 import { assertExternalCliCompatible } from '../harness/resolve-runtime'
+import log from '../logger'
 import { getSuperoneMcpStdioConfig } from '../mcp/superone-mcp-stdio-state'
 import type { SpawnAcpProcessOptions } from './acp-process'
+import {
+  antigravitySharesDesktopSessions,
+  sharedDesktopSessionWarning,
+  withSharedSessionDirectory,
+} from './antigravity-session-dir'
 import {
   ensureAntigravityGlobalSuperoneMcpConfig,
   extractSuperoneSessionEnv,
@@ -119,6 +125,21 @@ function notifyInteractiveAuthPrompt(): void {
   }
 }
 
+let sharedDesktopSessionWarned = false
+
+/**
+ * Sharing the desktop session directory is the user's explicit choice, so the
+ * launch proceeds; the risk is worth one clear warning rather than a block.
+ */
+function warnOnceAboutSharedDesktopSessions(args: readonly string[]): void {
+  if (sharedDesktopSessionWarned) return
+  if (!antigravitySharesDesktopSessions(args)) return
+  const warning = sharedDesktopSessionWarning()
+  if (!warning) return
+  sharedDesktopSessionWarned = true
+  log.warn('[antigravity] %s', warning)
+}
+
 export interface AntigravityProcessLaunchOptions extends SpawnAcpProcessOptions {
   globalSuperoneMcpReady?: boolean
 }
@@ -140,9 +161,10 @@ export async function prepareAntigravityProcessLaunch(
   })
   launch.command = resolved.command
   launch.args = applyAntigravityPermissionLaunchArgs(
-    [...resolved.args, ...spawnCtx.extraArgs],
+    withSharedSessionDirectory([...resolved.args, ...spawnCtx.extraArgs], spawnCtx.geminiDir),
     permissionMode,
   )
+  warnOnceAboutSharedDesktopSessions(launch.args)
   launch.env = spawnCtx.extraEnv
   let globalSuperoneMcpReady = false
   if (superoneSessionId) {

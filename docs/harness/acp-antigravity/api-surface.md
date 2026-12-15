@@ -2,6 +2,41 @@
 
 Minimum CLI version: `agy >= 1.5.22` (`@agentclientprotocol/sdk` `2.12.1`)
 
+ACP exposes session creation with a workspace `cwd`. Group members use that
+public route. Antigravity owns its sidebar indexes in protobuf and SQLite, and
+ACP exposes no standalone project registration method.
+
+## Session directory
+
+`agy acp` keeps its session index and trajectory files in
+`<gemini-dir>/<app-data-dir>`, and `session/list` only reports sessions whose
+payload lives there. The directory name is therefore what decides whether two
+products see each other's conversations:
+
+| Launch | Directory | Code |
+|---|---|---|
+| `agy acp` (no flags) | `~/.gemini/antigravity-cli` | CLI default |
+| `agy acp --gemini-dir <profile> --app-data-dir antigravity-acp` | `<profile>/antigravity-acp` | managed Antigravity accounts |
+| `agy acp --app-data-dir antigravity` | `~/.gemini/antigravity` | the Antigravity desktop app's directory |
+
+The default CLI account shares the desktop directory so a session started in
+SuperOne appears in the desktop app, and the desktop's own sessions for the same
+project can be imported as group members. Managed accounts stay in their own
+profile: they may be signed in as a different Google account, whose sessions do
+not belong in the desktop's index. A configured `--app-data-dir` argument always
+wins over both defaults (`apps/desktop/src/main/acp/antigravity-session-dir.ts`).
+
+Two products writing one index is not a locking problem but a silent-failure
+one: when the desktop holds an exclusive transaction, `agy` drops the index row
+without reporting an error, so a shared-directory session can exist on disk and
+still be missing from the desktop's list, and the desktop and CLI migrate
+`conversation_summaries.db` independently (`user_version` 3 at the time of
+writing). SuperOne therefore logs one warning when it launches into the desktop
+directory while the desktop app is running (`daemon/hub_<pid>.json` with a live
+pid). Set `--app-data-dir antigravity-cli` in Settings → Harnesses → Antigravity
+to fall back to the isolated CLI directory.
+
+
 ## Connection & Lifecycle
 
 | Name | Status | Usage | Code |

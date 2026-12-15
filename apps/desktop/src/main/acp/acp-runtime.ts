@@ -1075,6 +1075,8 @@ export async function createAcpRuntime(opts: AcpRuntimeOptions): Promise<AcpRunt
     }
 
     if (!session) {
+      // Antigravity has no public project registration RPC. Its public session/new
+      // receives cwd via sessionRequestBase and owns updates to its private indexes.
       let builder = connection.agent.buildSession(sessionRequestBase)
       // buildSession already has cwd/mcpServers; re-apply additional dirs if helper expects chain API
       if (extraRoots.length > 0 && supportsExtraRoots) {

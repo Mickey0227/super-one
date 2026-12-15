@@ -15,6 +15,7 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { ANTIGRAVITY_ACP_DATA_DIR } from './antigravity-session-dir'
 import {
   antigravityAccountStore,
   resolveAntigravityRoot,
@@ -256,7 +257,7 @@ export function prepareAntigravitySpawnContext(opts: {
     writeProfileSettingsFile(account.profileDir, account)
     linkUserGeminiConfigIntoProfile(account.profileDir)
     geminiDir = account.profileDir
-    extraArgs.push('--gemini-dir', account.profileDir, '--app-data-dir', 'antigravity-acp')
+    extraArgs.push('--gemini-dir', account.profileDir, '--app-data-dir', ANTIGRAVITY_ACP_DATA_DIR)
     extraEnv.GEMINI_HOME = account.profileDir
     extraEnv.AGY_ACP_FORCE_FILE_STORAGE = '1'
     if (account.authMethod === 'oauth-personal') {
