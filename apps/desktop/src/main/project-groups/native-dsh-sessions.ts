@@ -17,6 +17,38 @@ const LOG_SUFFIX = /\.jsonl(?:\.zst[d]?)?$/i
 const COMPRESSED = /\.zst[d]?$/i
 const HEADER_MAX = 64 * 1024
 const LOG_MAX = 256 * 1024 * 1024
+const CACHE_MAX = 512 * 1024
+const TITLE_LOG_MAX = 64 * 1024 * 1024
+const TITLE_MAX_BYTES = 160
+const TITLE_FALLBACK_MAX_WORDS = 12
+const TITLE_FALLBACK_MAX_BYTES = 96
+const TITLE_CONTROL_RE = /(?:\u001B\]|\u009D)(?:(?!\u0007|\u001B\\)[\s\S])*(?:\u0007|\u001B\\|$)|(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]|\u001B[@-_]|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/gu
+
+function cleanTitleText(input: string): string {
+  return input.replace(TITLE_CONTROL_RE, '').replace(/\s+/gu, ' ').trim()
+}
+
+function truncateTitleUtf8(input: string, maxBytes: number): string {
+  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input
+  let used = 0
+  let output = ''
+  for (const ch of input) {
+    const bytes = Buffer.byteLength(ch, 'utf8')
+    if (used + bytes > maxBytes) break
+    output += ch
+    used += bytes
+  }
+  return output
+}
+
+function normalizeSessionTitle(input: string, maxBytes: number): string {
+  return truncateTitleUtf8(cleanTitleText(input), maxBytes).trimEnd()
+}
+
+function fallbackSessionTitle(input: string, maxWords: number, maxBytes: number): string {
+  const words = cleanTitleText(input).split(' ').filter(Boolean).slice(0, maxWords)
+  return truncateTitleUtf8(words.join(' '), maxBytes).trimEnd()
+}
 
 interface Header { id: string; cwd: string; version: number; createdAt?: number }
 export interface DshCandidate { candidate: NativeSessionCandidate; path: string; header: Header }
@@ -74,6 +106,91 @@ async function* logsAt(dir: string, depth = 0): AsyncGenerator<string> {
   }
 }
 
+async function cachedDshTitle(path: string, header: Header): Promise<string | undefined> {
+  const home = dshHomeOfSession(path)
+  if (!home) return undefined
+  const encoded = encodeSegment(header.id)
+  const names = encoded === header.id ? [`${header.id}.json`] : [`${encoded}.json`, `${header.id}.json`]
+  for (const name of names) {
+    const file = join(home, 'storages', 'session_projcache', 'sessions', name)
+    try {
+      const stat = await lstat(file)
+      if (!stat.isFile() || stat.size > CACHE_MAX) continue
+      const parsed = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) as {
+        identity?: { createdAt?: unknown; cwd?: unknown }
+        rows?: { title?: { val?: unknown } }
+      }
+      const identity = parsed?.identity
+      if (identity && typeof identity === 'object') {
+        if (typeof identity.createdAt === 'number' && typeof header.createdAt === 'number' && identity.createdAt !== header.createdAt) continue
+        if (typeof identity.cwd === 'string' && normalizeNativeProjectPath(identity.cwd) !== normalizeNativeProjectPath(header.cwd)) continue
+      }
+      const val = parsed?.rows?.title?.val
+      const raw = typeof val === 'string'
+        ? val
+        : val && typeof val === 'object' && typeof (val as { title?: unknown }).title === 'string'
+          ? (val as { title: string }).title
+          : undefined
+      if (!raw) continue
+      const normalized = normalizeSessionTitle(raw, TITLE_MAX_BYTES)
+      if (normalized) return normalized
+    } catch { /* Missing or unreadable cache falls back to log scan. */ }
+  }
+  return undefined
+}
+
+function scanDshTitleText(text: string, state: { latestTitle?: string; firstUserText?: string }): void {
+  for (const line of text.split('\n')) {
+    if (!line) continue
+    const hasTitle = line.includes('"session/title"')
+    const hasUser = !state.firstUserText && line.includes('"user/message"')
+    if (!hasTitle && !hasUser) continue
+    try {
+      const event = JSON.parse(line) as {
+        type?: unknown
+        data?: { title?: unknown; source?: { kind?: unknown }; content?: unknown }
+      }
+      if (event?.type === 'session/title' && typeof event.data?.title === 'string') {
+        const normalized = normalizeSessionTitle(event.data.title, TITLE_MAX_BYTES)
+        if (normalized) state.latestTitle = normalized
+      } else if (!state.firstUserText && event?.type === 'user/message' && event.data?.source?.kind === 'user' && Array.isArray(event.data.content)) {
+        const textBlocks = event.data.content
+          .filter((block): block is { type: 'text'; text: string } => Boolean(block && typeof block === 'object' && (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string'))
+          .map((block) => block.text)
+          .join('\n')
+        const fallback = fallbackSessionTitle(textBlocks, TITLE_FALLBACK_MAX_WORDS, TITLE_FALLBACK_MAX_BYTES)
+        if (fallback) state.firstUserText = fallback
+      }
+    } catch { /* Skip malformed or partial line. */ }
+  }
+}
+
+async function logDshTitle(path: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(path)
+    if (!stat.isFile() || stat.size > TITLE_LOG_MAX) return undefined
+    const bytes = await readFile(path)
+    const state: { latestTitle?: string; firstUserText?: string } = {}
+    if (COMPRESSED.test(path)) {
+      const { frames } = scanZstdFrames(bytes)
+      let remaining = TITLE_LOG_MAX
+      for (const frame of frames) {
+        if (remaining <= 0) break
+        try {
+          const decoded = zstdDecompressSync(bytes.subarray(frame.start, frame.end), { maxOutputLength: remaining })
+          remaining -= decoded.length
+          scanDshTitleText(decoded.toString('utf8'), state)
+        } catch { break }
+      }
+    } else {
+      scanDshTitleText(bytes.toString('utf8'), state)
+    }
+    return state.latestTitle || state.firstUserText
+  } catch {
+    return undefined
+  }
+}
+
 export async function discoverDshSessions(projectPath: string, home: string, configuredHome?: string): Promise<DshCandidate[]> {
   const defaultHome = join(home, '.dsh')
   const homes = new Set([defaultHome, ...(configuredHome?.trim() ? [resolve(configuredHome)] : [])])
@@ -102,12 +219,17 @@ export async function discoverDshSessions(projectPath: string, home: string, con
         const fileName = basename(path).replace(LOG_SUFFIX, '')
         found.set(header.id, { path, header, candidate: {
           id: hash(path), harnessId: 'dsh', cwd: header.cwd, updatedAt,
-          title: /^session(?:\.v\d+)?$/.test(fileName) ? `DeepSeek · ${header.id.slice(0, 8)}` : fileName,
+          title: /^session(?:\.v\d+)?$/.test(fileName) ? header.id.slice(0, 8) : fileName,
         } })
       } catch { /* One stale or unreadable artifact does not hide other sessions. */ }
     }
   }
-  return [...found.values()].sort((a, b) => b.candidate.updatedAt!.localeCompare(a.candidate.updatedAt!))
+  const candidates = [...found.values()]
+  await Promise.all(candidates.map(async (item) => {
+    const resolved = await cachedDshTitle(item.path, item.header) || await logDshTitle(item.path)
+    if (resolved) item.candidate.title = resolved
+  }))
+  return candidates.sort((a, b) => b.candidate.updatedAt!.localeCompare(a.candidate.updatedAt!))
 }
 
 async function readStable(path: string): Promise<Buffer> {

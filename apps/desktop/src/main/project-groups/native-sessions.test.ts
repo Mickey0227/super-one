@@ -182,4 +182,65 @@ describe('native project sessions', () => {
     await mirror.writeBack()
     expect(await readFile(extObjB, 'utf8')).toBe('image-b-bytes')
   })
+
+  it('resolves DSH session titles from projection cache, session/title events, user/message fallback, and short id', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'superone-dsh-titles-'))
+    roots.push(root)
+    const project = join(root, 'Project')
+    const dshHome = join(root, '.dsh', 'profiles', 'desktop')
+    const sessionsDir = join(dshHome, 'sessions')
+    const cacheDir = join(dshHome, 'storages', 'session_projcache', 'sessions')
+    await mkdir(cacheDir, { recursive: true })
+
+    const makeHeader = (id: string, createdAt: number) => `${JSON.stringify({
+      type: 'session', id, cwd: project, version: 4, createdAt, isSeeded: false, delegationDepth: 0,
+    })}\n`
+
+    // 1. Title from projection cache (matching identity)
+    const cachedId = SessionId('cached-session-1')
+    const cachedPath = generationLogPath(sessionsDir, project, cachedId, 4, 'zstd')
+    await mkdir(dirname(cachedPath), { recursive: true })
+    await writeFile(cachedPath, await compressZstdFrame(makeHeader(cachedId, 1001)))
+    await writeFile(join(cacheDir, `${cachedId}.json`), JSON.stringify({
+      identity: { formatVersion: 4, createdAt: 1001, cwd: project },
+      rows: { title: { ver: 1, seq: 5, val: '缓存里的低空经济计划' } },
+    }))
+
+    // 2. Stale cache (mismatched createdAt) ignored; falls back to latest session/title in zstd log
+    const loggedId = SessionId('logged-session-2')
+    const loggedPath = generationLogPath(sessionsDir, project, loggedId, 4, 'zstd')
+    await mkdir(dirname(loggedPath), { recursive: true })
+    await writeFile(loggedPath, Buffer.concat([
+      await compressZstdFrame(makeHeader(loggedId, 2002)),
+      await compressZstdFrame(`${JSON.stringify({ type: 'session/title', seq: 2, time: 2010, data: { title: '旧标题', messageSeqs: [1], source: { kind: 'fallback' } } })}\n`),
+      await compressZstdFrame(`${JSON.stringify({ type: 'session/title', seq: 5, time: 2020, data: { title: 'v0.3 低空经济计划', messageSeqs: [1], source: { kind: 'provider' } } })}\n`),
+    ]))
+    await writeFile(join(cacheDir, `${loggedId}.json`), JSON.stringify({
+      identity: { formatVersion: 4, createdAt: 9999, cwd: project },
+      rows: { title: { ver: 1, seq: 5, val: '过期缓存标题' } },
+    }))
+
+    // 3. No session/title: falls back to first human user/message (skipping system reminders)
+    const userMsgId = SessionId('usermsg-session-3')
+    const userMsgPath = generationLogPath(sessionsDir, project, userMsgId, 4, 'none')
+    await mkdir(dirname(userMsgPath), { recursive: true })
+    await writeFile(userMsgPath, [
+      makeHeader(userMsgId, 3003),
+      `${JSON.stringify({ type: 'user/message', seq: 1, time: 3010, data: { source: { kind: 'system' }, content: [{ type: 'text', text: '<system-reminder>ignore me</system-reminder>' }] } })}\n`,
+      `${JSON.stringify({ type: 'user/message', seq: 2, time: 3020, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我整理校园跑腿项目架构文档' }] } })}\n`,
+    ].join(''))
+
+    // 4. Empty canonical session falls back to short id (without duplicate "DeepSeek ·" prefix)
+    const emptyId = SessionId('abcdef12-3456-7890')
+    const emptyPath = generationLogPath(sessionsDir, project, emptyId, 4, 'zstd')
+    await mkdir(dirname(emptyPath), { recursive: true })
+    await writeFile(emptyPath, await compressZstdFrame(makeHeader(emptyId, 4004)))
+
+    const found = await discoverDshSessions(project, root)
+    const titles = new Map(found.map((item) => [item.header.id, item.candidate.title]))
+    expect(titles.get(cachedId)).toBe('缓存里的低空经济计划')
+    expect(titles.get(loggedId)).toBe('v0.3 低空经济计划')
+    expect(titles.get(userMsgId)).toBe('帮我整理校园跑腿项目架构文档')
+    expect(titles.get(emptyId)).toBe('abcdef12')
+  })
 })
