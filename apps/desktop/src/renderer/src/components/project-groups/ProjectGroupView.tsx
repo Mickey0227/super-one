@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { projectGroupSessionTitle } from './project-group-labels'
 import { ArrowDown, Check, Copy, FileText, Loader2, Minimize2, Pencil, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
 import { RoomLogPresenter } from '@superone/chat-view/presenters/RoomLog'
 import type { RoomMember, RoomMessage } from '@superone/shared/bot-rooms'
@@ -208,12 +209,12 @@ export function ProjectGroupView({ id, api, projectName, onOpenMember, onRemoved
             const efforts = entry?.models.find((item) => item.id === entry.model)?.efforts ?? []
             const disabled = busy || savingMember === member.id
             const harnessName = HARNESS_CAPABILITIES[member.harnessId].displayName
-            const sessionTitle = member.sessionTitle?.trim() ?? ''
+            const sessionTitle = projectGroupSessionTitle(member, summary.projectPath, member.sessionTitle)
             const fullSubtitle = sessionTitle ? `${harnessName} · ${sessionTitle}` : harnessName
             const compactSubtitle = member.name === harnessName ? sessionTitle : fullSubtitle
             return (
               <div key={member.id} className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border border-border px-1">
-                <Button size="sm" variant="ghost" className="h-auto min-w-0 max-w-56 flex-col items-start gap-0 py-1 leading-tight" title={fullSubtitle} onClick={() => void run(() => onOpenMember(project.path, member.sessionId))}>
+                <Button size="sm" variant="ghost" className="h-auto min-w-0 max-w-56 flex-col items-start gap-0 py-1 leading-tight" title={fullSubtitle} onClick={() => void run(() => onOpenMember(member.projectPath ?? project.path, member.sessionId))}>
                   <span className="max-w-full truncate">{member.name}</span>
                   {compactSubtitle && <span className="max-w-full truncate text-[10px] font-normal text-muted-foreground">{compactSubtitle}</span>}
                 </Button>
@@ -293,8 +294,8 @@ export function ProjectGroupView({ id, api, projectName, onOpenMember, onRemoved
       {deferredNames.length > 0 && <p role="status" className="border-t border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
         {t('projectGroups.writebackDeferred', { names: deferredNames.join(', ') })}
       </p>}
-      <RoomChatInput draftKey={`project-group:${id}`} members={members} projectPath={summary.projectPath} placeholder={t('projectGroups.composerPlaceholder')} replying={summary.busy}
-        onSend={(text, options) => api.post(id, text, options?.mentions)} onStop={() => run(() => api.stop(id))} />
+      <RoomChatInput enableAttachments draftKey={`project-group:${id}`} members={members} projectPath={summary.projectPath} placeholder={t('projectGroups.composerPlaceholder')} replying={summary.busy}
+        onSend={(text, options) => api.post(id, text, options?.mentions, options?.attachments)} onStop={() => run(() => api.stop(id))} />
       {editing && <ProjectGroupEditorDialog project={project} projects={[]} group={summary} api={api} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} />}
       {choosingCompact && <Dialog open onOpenChange={(open) => { if (!open && !compacting) setChoosingCompact(false) }}>
         <DialogContent className="max-w-md">

@@ -1,6 +1,8 @@
+import type { ImageAttachment } from '@superone/shared/agent-types'
 import type { JSONContent } from '@tiptap/react'
 
 export interface RoomDraft {
+  attachments?: ImageAttachment[]
   text: string
   docJson: JSONContent | null
 }
@@ -33,7 +35,12 @@ function ensureLoaded() {
 function persist() {
   if (typeof localStorage === 'undefined') return
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(drafts)))
+    // Keep large files in memory across room switches. Never persist dangling chip IDs.
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(drafts), (key, value) => {
+      if (key === 'attachments') return undefined
+      if (key === 'content' && Array.isArray(value)) return value.filter(node => node.type !== 'attachment')
+      return value
+    }))
   } catch {
     // Storage quota and private-mode failures are safe to ignore.
   }

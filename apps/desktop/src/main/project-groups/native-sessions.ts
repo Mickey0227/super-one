@@ -11,7 +11,7 @@ import { getProjectId } from '../recent-folders'
 import { deriveHarnessId, updateAcpAgentId, updateProviderSessionId } from '../session/session-repo'
 import { ensureShellPath } from '../shell-path'
 import log from '../logger'
-import { normalizeNativeProjectPath } from './native-session-path'
+import { nativeProjectRootPath, normalizeNativeProjectPath } from './native-session-path'
 import type { ProjectGroupNativeSessions } from './project-groups-ipc'
 
 type Rpc = (method: string, params: Record<string, unknown>) => Promise<unknown>
@@ -34,7 +34,7 @@ function candidate(raw: unknown, harnessId: 'codex' | 'acp-antigravity'): Native
   return { id, cwd: row.cwd, harnessId, title: title.trim().slice(0, 180), updatedAt: date(row.updatedAt) }
 }
 
-export async function listNativeRpcSessions(request: Rpc, projectPath: string, harnessId: 'codex' | 'acp-antigravity'): Promise<NativeSessionCandidate[]> {
+export async function listNativeRpcSessions(request: Rpc, projectPath: string, harnessId: 'codex' | 'acp-antigravity', scope: 'current' | 'all' = 'current'): Promise<NativeSessionCandidate[]> {
   const matches = new Map<string, NativeSessionCandidate>()
   const cursors = new Set<string>()
   const expectedPath = normalizeNativeProjectPath(projectPath)
@@ -46,7 +46,9 @@ export async function listNativeRpcSessions(request: Rpc, projectPath: string, h
     const rows = codex ? page?.data : page?.sessions
     for (const row of Array.isArray(rows) ? rows : []) {
       const item = candidate(row, harnessId)
-      if (item && normalizeNativeProjectPath(item.cwd) === expectedPath) matches.set(item.id, item)
+      if (!item?.cwd.trim()) continue
+      if (normalizeNativeProjectPath(item.cwd) === expectedPath) matches.set(item.id, codex ? { ...item, cwd: projectPath } : item)
+      else if (codex && scope === 'all') matches.set(item.id, { ...item, cwd: nativeProjectRootPath(item.cwd) })
     }
     cursor = typeof page?.nextCursor === 'string' ? page.nextCursor : undefined
     if (!cursor || cursors.has(cursor)) break
@@ -222,9 +224,9 @@ export function createNativeProjectGroupSessions(): ProjectGroupNativeSessions {
     return discoverDshSessions(path, homedir(), process.env.DSH_HOME)
   }
   return {
-    async discover(path, harnessId: NativeSessionHarness) {
+    async discover(path, harnessId: NativeSessionHarness, scope) {
       try {
-        if (harnessId === 'codex') return await withCodex((request) => listNativeRpcSessions(request, path, 'codex'))
+        if (harnessId === 'codex') return await withCodex((request) => listNativeRpcSessions(request, path, 'codex', scope))
         if (harnessId === 'acp-antigravity') return await listAntigravityNativeSessions(path)
         if (harnessId === 'dsh') return (await findDsh(path)).map((item) => item.candidate)
         return []
@@ -254,7 +256,7 @@ export function createNativeProjectGroupSessions(): ProjectGroupNativeSessions {
           history = record(await request('thread/read', { threadId: id, includeTurns: true }))?.thread
         } catch (error) { log.warn('[project-groups] Codex history import failed: %s', String(error)) }
         const thread = candidate(history, 'codex')
-        if (thread && normalizeNativeProjectPath(thread.cwd) !== normalizeNativeProjectPath(path)) throw new Error('The Codex session moved to a different project')
+        if (thread && (thread.id !== id || normalizeNativeProjectPath(thread.cwd) !== normalizeNativeProjectPath(path))) throw new Error('The Codex session moved to a different project')
         return { commit: () => ({ sessionId: registerNativeProjectGroupSession(path, target, id, history) }) }
       })
       if (harnessId !== 'acp-antigravity') throw new Error('Unknown native harness')

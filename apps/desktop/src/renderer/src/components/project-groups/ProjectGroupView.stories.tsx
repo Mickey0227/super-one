@@ -13,6 +13,18 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 const draft = { memberId: 'member-a', turnId: 'preview', revision: 0, text: '' }
+export const Attachments: Story = {
+  args: { api: projectGroupsApiFixture({ get: async () => ({
+    summary: projectGroupFixture,
+    messages: projectGroupMessages.map(message => message.sender.kind === 'user' ? {
+      ...message, content: '', attachments: [
+        { name: 'preview.png', mimeType: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' },
+        { name: 'release-checklist.pdf', mimeType: 'application/pdf', base64: 'JVBERi0=' },
+      ],
+    } : message),
+  }) }) },
+}
+
 export const Streaming: Story = {
   args: { api: projectGroupsApiFixture({
     get: async () => ({
@@ -32,6 +44,13 @@ export const Streaming: Story = {
   }) },
 }
 export const Conversation: Story = {}
+export const CrossProjectMembers: Story = {
+  args: { api: projectGroupsApiFixture({ get: async () => ({
+    summary: { ...projectGroupFixture, members: projectGroupFixture.members.map((member) => ({
+      ...member, projectPath: '/backend', projectName: 'Backend Services With a Long Project Name', sessionTitle: 'API Design and Migration Review',
+    })) }, messages: projectGroupMessages,
+  }) }) },
+}
 export const Empty: Story = {
   args: { api: projectGroupsApiFixture({ get: async () => ({ summary: { ...projectGroupFixture, members: [], lastSeq: 0 }, messages: [] }) }) },
 }

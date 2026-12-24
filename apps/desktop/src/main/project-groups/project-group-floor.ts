@@ -1,3 +1,5 @@
+import type { ImageAttachment } from '@superone/shared/agent-types'
+import { validateTurnAttachments } from '@superone/shared/attachment-validation'
 import { randomUUID } from 'node:crypto'
 import { buildProjectGroupCompactSummary, formatProjectGroupTurnPrompt, isProjectGroupPass, PROJECT_GROUP_DEFAULT_TURN_LIMIT, PROJECT_GROUP_MAX_MEMBERS, PROJECT_GROUP_MAX_TURN_LIMIT, selectProjectGroupTurnMessages, type ProjectGroupCompactOptions, type ProjectGroupCompactResult, type ProjectGroupDraft, type ProjectGroupInput, type ProjectGroupMember, type ProjectGroupMessage, type ProjectGroupSummary } from '@superone/shared/project-groups'
 import { ROOM_MESSAGE_MAX, ROOM_NAME_MAX, type RoomStructuredMention } from '@superone/shared/bot-rooms'
@@ -104,14 +106,15 @@ export class ProjectGroupFloor {
     await stopped
   }
 
-  post(id: string, content: string, mentions?: readonly RoomStructuredMention[]): void {
+  post(id: string, content: string, mentions?: readonly RoomStructuredMention[], attachments?: readonly ImageAttachment[]): void {
     const row = this.require(id)
     content = content.trim()
-    if (!content || content.length > ROOM_MESSAGE_MAX) throw new Error('Invalid group message length')
+    validateTurnAttachments(attachments, content)
+    if ((!content && !attachments?.length) || content.length > ROOM_MESSAGE_MAX) throw new Error('Invalid group message length')
     const state = this.state(id)
     if (state.stopping) throw new Error('The group is still stopping')
     state.errors.clear()
-    this.enqueue(id, this.store.append(id, { kind: 'user' }, content, mentions))
+    this.enqueue(id, this.store.append(id, { kind: 'user' }, content, mentions, attachments))
     this.deps.changed(row.projectPath, id)
     this.pump(id)
   }
@@ -225,9 +228,18 @@ export class ProjectGroupFloor {
     const members = this.store.members(id)
     let turns = row.agentTurnsSinceUser
     for (const job of [...state.pending]) {
-      const project = this.activeProjects.get(row.projectPath)
-      if (project && (serial || project.serial)) break
       const member = members.find((candidate) => candidate.id === job.memberId)
+      // Keep the group's serial order and also protect the checkout the session runs in.
+      const paths = [row.projectPath]
+      if (member?.projectPath && member.projectPath !== row.projectPath) paths.push(member.projectPath)
+      const blocked = paths.some(path => {
+        const active = this.activeProjects.get(path)
+        return active && (serial || active.serial)
+      })
+      if (blocked) {
+        if (serial) break
+        continue
+      }
       if (member && this.activeSessions.has(member.sessionId)) continue
       state.pending.splice(state.pending.indexOf(job), 1)
       if (!member) {
@@ -250,9 +262,11 @@ export class ProjectGroupFloor {
       state.errors.delete(member.id)
       state.active.set(member.id, run)
       this.activeSessions.add(member.sessionId)
-      const currentProject = project ?? { serial, count: 0 }
-      currentProject.count++
-      this.activeProjects.set(row.projectPath, currentProject)
+      for (const path of paths) {
+        const project = this.activeProjects.get(path) ?? { serial, count: 0 }
+        project.count++
+        this.activeProjects.set(path, project)
+      }
       void this.run(row, member, members, job, run).catch((error: unknown) => {
         const failure = error instanceof Error ? error : new Error(String(error))
         if (!run.canceled) state.errors.set(member.id, failure.message)
@@ -261,8 +275,11 @@ export class ProjectGroupFloor {
         state.active.delete(member.id)
         if (!state.active.size) state.stopping = false
         this.activeSessions.delete(member.sessionId)
-        if (--currentProject.count === 0) this.activeProjects.delete(row.projectPath)
-        this.deps.notifySessionList(row.projectPath)
+        for (const path of paths) {
+          const project = this.activeProjects.get(path)!
+          if (--project.count === 0) this.activeProjects.delete(path)
+        }
+        for (const path of paths) this.deps.notifySessionList(path)
         this.deps.changed(row.projectPath, id)
         for (const [waitingId, waiting] of this.states) {
           if (waiting.pending.length) this.pump(waitingId)
@@ -307,10 +324,20 @@ export class ProjectGroupFloor {
       checkAvailable(session)
       const { modelPrompt, displayTranscript } = formatProjectGroupTurnPrompt({
         member, members, messages, sync: Boolean(job.sync),
+        fileRoot: member.projectPath && member.projectPath !== row.projectPath ? row.projectPath : undefined,
         compactSummary: row.compactSummary, includeCompactSummary,
       })
+      const images = messages.flatMap(message => message.attachments ?? [])
+      validateTurnAttachments(images, modelPrompt)
       const result = await runHostReaction(() => session.send({
-        content: modelPrompt, userMessageContent: [{ type: 'text', text: displayTranscript }],
+        content: modelPrompt,
+        images: images.length ? images : undefined,
+        userMessageContent: [
+          { type: 'text', text: displayTranscript },
+          ...images.map(({ name, id, mimeType }) => ({
+            type: mimeType === 'application/pdf' ? 'document' as const : 'image' as const, name, id,
+          })),
+        ],
         clientMessageId: `project-group-${randomUUID()}`, source: 'collaboration',
       }, {
         providerOrigin: 'host',

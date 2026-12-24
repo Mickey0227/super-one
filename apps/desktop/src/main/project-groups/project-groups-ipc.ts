@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
+import { nativeProjectRootPath, normalizeNativeProjectPath } from './native-session-path'
 import { BrowserWindow, type IpcMain } from 'electron'
 import type { HarnessId, ModelOption, SendMessageRequest } from '@superone/shared/agent-types'
 import { HARNESS_CAPABILITIES } from '@superone/shared/harness/harness-capabilities'
-import { buildProjectGroupCompactPrompt, PROJECT_GROUP_CHANNELS as channels, PROJECT_GROUP_MAX_MEMBERS, type NativeSessionCandidate, type NativeSessionHarness, type ProjectGroupCompactOptions, type ProjectGroupDraft, type ProjectGroupInput, type ProjectGroupMember, type ProjectGroupMemberModelOption, type ProjectGroupMemberModelPatch, type ProjectGroupMemberModels, type ProjectGroupsAPI } from '@superone/shared/project-groups'
+import { buildProjectGroupCompactPrompt, PROJECT_GROUP_CHANNELS as channels, PROJECT_GROUP_MAX_MEMBERS, type NativeSessionHarness, type ProjectGroupCompactOptions, type ProjectGroupDraft, type ProjectGroupInput, type ProjectGroupMember, type ProjectGroupMemberModelOption, type ProjectGroupMemberModelPatch, type ProjectGroupMemberModels, type ProjectGroupsAPI } from '@superone/shared/project-groups'
 import { BASE_SESSION_PROVIDERS, baseSessionProviderId } from '@superone/shared/session-provider-definitions'
 import { assistantReply } from '../bots/bot-room-seats'
 import { turnEnded } from '../bots/bot-review'
@@ -12,7 +13,7 @@ import { ProjectGroupStore } from '../db/db-project-groups'
 import { createSession, deleteSession } from '../db/db-sessions'
 import { getHarnessManager } from '../harness/service'
 import log from '../logger'
-import { getProjectId } from '../recent-folders'
+import { addRecentFolder, getProjectId } from '../recent-folders'
 import { deriveHarnessId, getSessionRecord, insertSessionRecord, updateAcpAgentId } from '../session/session-repo'
 import { notifySessionList, watchSessionList } from '../session/session-list-watch'
 import type { SessionManager } from '../session/types'
@@ -23,7 +24,7 @@ import { watchNativeDshWritebackStatus } from './native-dsh-writeback-status'
 import { dshHomeOfSession, nativeDshHome, syncDshWorkspace } from './native-dsh-workspace'
 
 export interface ProjectGroupNativeSessions {
-  discover(path: string, harnessId: NativeSessionHarness): Promise<NativeSessionCandidate[]>
+  discover: ProjectGroupsAPI['discover']
   prepare(path: string, harnessId: NativeSessionHarness, id: string): Promise<{ commit: () => { sessionId: string; externalDshPath?: string } }>
 }
 
@@ -58,13 +59,36 @@ function localProjectId(path: string): string {
   return projectId
 }
 
-function visibleSessions(path: string) {
+// Preserve the spelling of an existing SuperOne root, including Windows drive casing.
+function codexProjectResolver() {
+  const projects = getDb().prepare('SELECT path, owner_bot_id, hidden_at FROM projects').all() as
+    { path: string; owner_bot_id: string | null; hidden_at: string | null }[]
+  const roots = new Map(projects.map(row => [normalizeNativeProjectPath(row.path), row]))
+  return (cwd: string) => {
+    const path = nativeProjectRootPath(cwd)
+    const existing = roots.get(normalizeNativeProjectPath(path))
+    if (existing) return existing.hidden_at === null && existing.owner_bot_id === null ? existing.path : undefined
+    return isAbsolute(path) ? path : undefined
+  }
+}
+
+function visibleSessions(path: string, selectedIds?: string[]) {
   const projectId = localProjectId(path)
-  type Row = Parameters<typeof deriveHarnessId>[0] & { id: string; title: string | null }
-  return (getDb().prepare(`SELECT id, title, provider_id, provider, acp_agent_id FROM sessions WHERE project_id = ?
-    AND COALESCE(is_hidden, 0) = 0 AND bot_id IS NULL AND remote_controller_json IS NULL
-    ORDER BY last_user_message_at DESC, created_at DESC`).all(projectId) as Row[])
-    .map((row) => ({ sessionId: row.id, title: row.title ?? HARNESS_CAPABILITIES[deriveHarnessId(row)].displayName, harnessId: deriveHarnessId(row) }))
+  if (selectedIds?.length === 0) return []
+  const selection = selectedIds
+    ? `AND s.id IN (${selectedIds.map(() => '?').join(',')})`
+    : 'ORDER BY CASE WHEN p.id = ? THEN 0 ELSE 1 END, s.last_user_message_at DESC, s.created_at DESC'
+  type Row = Parameters<typeof deriveHarnessId>[0] & { id: string; title: string | null; projectPath: string; projectName: string | null }
+  return (getDb().prepare(`SELECT s.id, s.title, s.provider_id, s.provider, s.acp_agent_id,
+    p.path AS projectPath, p.name AS projectName FROM sessions s JOIN projects p ON p.id = s.project_id
+    WHERE p.owner_bot_id IS NULL AND p.hidden_at IS NULL
+    AND COALESCE(s.is_hidden, 0) = 0 AND s.bot_id IS NULL AND s.remote_controller_json IS NULL
+    ${selection}`).all(...(selectedIds ?? [projectId])) as Row[])
+    .map((row) => {
+      const harnessId = deriveHarnessId(row)
+      return { sessionId: row.id, title: row.title ?? HARNESS_CAPABILITIES[harnessId].displayName,
+        harnessId, projectPath: row.projectPath, projectName: row.projectName || basename(row.projectPath) }
+    })
 }
 
 function enabledHarnesses(): HarnessId[] {
@@ -151,8 +175,12 @@ export function registerProjectGroupsIpc(ipc: Pick<IpcMain, 'handle'>, sessions:
   const floor = new ProjectGroupFloor({ store, sessions, changed, draft, notifySessionList, summarize })
   registerNativeDshPathResolver((id) => store.externalPath(id))
   registerNativeCodexProjectResolver((sessionId, path) => store.codexProjectName(sessionId, path))
-  watchSessionList((path) => {
-    for (const group of store.list(path)) changed(path, group.id)
+  watchSessionList((path, removedMemberships = []) => {
+    const groups = store.groupsAffectedByProject(path)
+    for (const group of groups) changed(group.projectPath, group.id)
+    for (const group of removedMemberships) {
+      if (!groups.some(current => current.id === group.id)) changed(group.projectPath, group.id)
+    }
   })
   // A deferred DSH writeback clears itself on the next successful turn, so tell
   // the pane to refresh the group that member belongs to.
@@ -164,22 +192,34 @@ export function registerProjectGroupsIpc(ipc: Pick<IpcMain, 'handle'>, sessions:
     const projectId = localProjectId(input.projectPath)
     const dsh = input.members.some((member) => member.kind === 'new' && member.harnessId === 'dsh')
       ? await import('./native-dsh-sessions') : undefined
-    const prepared = await Promise.all(input.members.map(async (member) => member.kind === 'native'
-      ? native.prepare(input.projectPath, member.harnessId, member.candidateId) : null))
+    const resolveRoot = input.members.some(m => m.kind === 'native' && m.harnessId === 'codex' && m.projectPath)
+      ? codexProjectResolver() : undefined
+    const prepared = await Promise.all(input.members.map(async (member) => {
+      if (member.kind !== 'native') return null
+      const path = member.harnessId === 'codex' && member.projectPath ? resolveRoot?.(member.projectPath) : input.projectPath
+      if (!path) throw new Error('Invalid native project')
+      // prepare checks the selected thread against its live Codex cwd before any project is added.
+      const session = await native.prepare(path, member.harnessId, member.candidateId)
+      return { path, session }
+    }))
     const result = floor.save(input, () => {
-      const visible = new Map(visibleSessions(input.projectPath).map((row) => [row.sessionId, row]))
+      const selectedIds = input.members.flatMap(member => member.kind === 'existing' ? [member.sessionId] : [])
+      const visible = new Map(visibleSessions(input.projectPath, selectedIds).map((row) => [row.sessionId, row]))
       const enabled = enabledHarnesses()
       return input.members.map((member, index) => {
         if (member.kind === 'existing') {
           const row = visible.get(member.sessionId)
-          if (!row) throw new Error('The session is not visible in this project')
+          if (!row) throw new Error('The session is not in a visible local project')
           return { ...row, name: member.name?.trim().slice(0, 60) || HARNESS_CAPABILITIES[row.harnessId].displayName, externalDshPath: store.externalPath(row.sessionId) }
         }
         if (!enabled.includes(member.harnessId)) throw new Error('Enable the selected harness first')
         if (member.kind === 'native') {
-          const imported = prepared[index]!.commit()
+          const { path, session } = prepared[index]!
+          if (path !== input.projectPath && !getProjectId(path)) addRecentFolder(path)
+          localProjectId(path)
+          const imported = session.commit()
           const row = getSessionRecord(imported.sessionId)
-          if (!row || row.projectPath !== input.projectPath || row.isHidden) throw new Error('Cannot import that session in this project')
+          if (!row || row.projectPath !== path || row.isHidden) throw new Error('Cannot import that session in this project')
           return { ...imported, harnessId: member.harnessId, name: member.name?.trim().slice(0, 60) || HARNESS_CAPABILITIES[member.harnessId].displayName }
         }
         if (member.kind !== 'new') throw new Error('Unknown member source')
@@ -195,10 +235,14 @@ export function registerProjectGroupsIpc(ipc: Pick<IpcMain, 'handle'>, sessions:
       })
     })
     const project = getDb().prepare('SELECT name FROM projects WHERE id = ?').get(projectId) as { name: string } | undefined
+    for (const path of new Set(prepared.map(entry => entry?.path))) {
+      if (path && path !== input.projectPath) notifySessionList(path)
+    }
     const title = project?.name || basename(input.projectPath)
-    if (result.members.some((member) => member.harnessId === 'codex')) void syncCodexNativeProject(input.projectPath, title)
+    if (result.members.some((member) => member.harnessId === 'codex' && member.projectPath === input.projectPath)) void syncCodexNativeProject(input.projectPath, title)
     for (const member of result.members) {
       if (member.harnessId !== 'dsh') continue
+      if (member.projectPath && member.projectPath !== input.projectPath) continue
       const path = store.externalPath(member.sessionId)
       const home = (path && dshHomeOfSession(path)) || nativeDshHome()
       void syncDshWorkspace(home, input.projectPath, title)
@@ -270,9 +314,15 @@ export function registerProjectGroupsIpc(ipc: Pick<IpcMain, 'handle'>, sessions:
     compact: (id: string, options?: ProjectGroupCompactOptions) => floor.compact(id, options),
     markRead: (id: string, seq: number) => floor.markRead(id, seq),
     options: (path: string) => ({ sessions: visibleSessions(path), harnesses: enabledHarnesses() }),
-    discover: (path: string, harnessId: NativeSessionHarness) => {
+    discover: async (path: string, harnessId: NativeSessionHarness, scope?: 'current' | 'all') => {
       localProjectId(path)
-      return native.discover(path, harnessId)
+      if (harnessId !== 'codex' || scope !== 'all') return native.discover(path, harnessId)
+      const rows = await native.discover(path, harnessId, 'all')
+      const resolveRoot = codexProjectResolver()
+      return rows.flatMap(row => {
+        const cwd = resolveRoot(row.cwd)
+        return cwd ? [{ ...row, cwd }] : []
+      }).sort((a, b) => Number(b.cwd === path) - Number(a.cwd === path))
     },
     memberModels: (id: string) => readMemberModels(id),
     selectMemberModel: async (id: string, memberId: string, patch: ProjectGroupMemberModelPatch) => {

@@ -398,7 +398,7 @@ describe('deleteSessionsOlderThan', () => {
     const result = deleteSessionsOlderThan('/tmp/project', '2026-02-01T00:00:00.000Z')
 
     expect(result).toEqual(['old-session-1', 'old-session-2'])
-    expect(prepareMock).toHaveBeenCalledTimes(2)
+    expect(prepareMock).toHaveBeenCalledWith(expect.stringContaining('project_group_members'))
     expect(runMock).toHaveBeenCalledWith('old-session-1', 'old-session-2')
   })
 

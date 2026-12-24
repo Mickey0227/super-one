@@ -3,7 +3,7 @@ import type { ImageAttachment } from '@superone/shared/agent-types'
 const MAX_SIDE = 2000
 const JPEG_QUALITY = 0.92
 
-function readAsBase64(blob: Blob): Promise<string> {
+export function readAsBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {

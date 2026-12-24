@@ -562,14 +562,22 @@ export function loadSessionMessage(sessionId: string, messageId: string): ChatMe
   return row ? rowToChatMessage(row) : null
 }
 
+function deleteSessionRows(ids: string[], projectPath: string | null): void {
+  const db = getDb()
+  const placeholders = ids.map(() => '?').join(',')
+  // After the cascade a group may no longer have any link to this project.
+  const groups = db.prepare(`SELECT DISTINCT g.id, g.project_path AS projectPath
+    FROM project_group_members m JOIN project_groups g ON g.id = m.group_id
+    WHERE m.session_id IN (${placeholders}) AND g.project_path <> ?`)
+    .all(...ids, projectPath) as { id: string; projectPath: string }[]
+  db.prepare(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...ids)
+  notifySessionList(projectPath, groups)
+  notifySessionsDeleted(ids)
+}
+
 /** Delete a session and its messages (cascade). */
 export function deleteSession(sessionId: string): void {
-  const db = getDb()
-  // Resolved while the row still exists; after the DELETE there is nothing to join.
-  const projectPath = projectPathOfSession(sessionId)
-  db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId)
-  notifySessionList(projectPath)
-  notifySessionsDeleted([sessionId])
+  deleteSessionRows([sessionId], projectPathOfSession(sessionId))
 }
 
 /** Delete non-pinned sessions older than cutoffDate for a project. Returns deleted session IDs. */
@@ -590,11 +598,7 @@ export function deleteSessionsOlderThan(folderPath: string, cutoffDate: string):
   const ids = rows.map((r) => r.id)
   if (ids.length === 0) return []
 
-  const placeholders = ids.map(() => '?').join(',')
-  db.prepare(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...ids)
-
-  notifySessionList(folderPath)
-  notifySessionsDeleted(ids)
+  deleteSessionRows(ids, folderPath)
   return ids
 }
 

@@ -286,7 +286,16 @@ const RoomHistory = memo(function RoomHistory({
                 />
                 <div className={cn('flex min-w-0 flex-1 flex-col items-end gap-0.5', selectionMode && 'pointer-events-none select-none')}>
                   <BotBubbleWithReactions reactions={reactions}>
-                    <BotChatUserBubble className="max-w-full">{userBody}</BotChatUserBubble>
+                    <BotChatUserBubble className="max-w-full">
+                      {userBody}
+                      {!!message.attachments?.length && (
+                        <span className="flex max-w-full flex-wrap gap-2">
+                          {message.attachments.map((file, index) => file.mimeType.startsWith('image/')
+                            ? <img key={index} loading="lazy" className="max-h-56 max-w-full rounded-lg object-contain" src={`data:${file.mimeType};base64,${file.base64}`} alt={file.name} />
+                            : <span key={index} className="max-w-full truncate rounded-md border border-border px-2 py-1 text-xs" title={file.name}>{file.name}</span>)}
+                        </span>
+                      )}
+                    </BotChatUserBubble>
                   </BotBubbleWithReactions>
                   {!selectionMode && (
                     <div

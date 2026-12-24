@@ -13,8 +13,8 @@ describe('project group persistence', () => {
     db = new Database(':memory:')
     db.pragma('foreign_keys = ON')
     db.exec(`
-      CREATE TABLE projects (path TEXT PRIMARY KEY); INSERT INTO projects VALUES ('/project');
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT); INSERT INTO sessions VALUES ('a', 'First session'), ('b', 'Second session');
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT UNIQUE, name TEXT); INSERT INTO projects VALUES ('project', '/project', 'Current');
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, project_id TEXT); INSERT INTO sessions VALUES ('a', 'First session', 'project'), ('b', 'Second session', 'project');
       CREATE TABLE bot_rooms (id TEXT PRIMARY KEY); INSERT INTO bot_rooms VALUES ('room');
     `)
     ensureProjectGroupsSchema(db)
@@ -22,6 +22,44 @@ describe('project group persistence', () => {
     store = new ProjectGroupStore(() => db)
   })
   afterEach(() => db.close())
+
+  it('upgrades a legacy message table and safely reads attachment JSON', () => {
+    store.save(group, () => [a])
+    store.append(group.id, { kind: 'user' }, 'legacy')
+    db.exec('ALTER TABLE project_group_messages DROP COLUMN attachments_json')
+    ensureProjectGroupsSchema(db)
+    ensureProjectGroupsSchema(db)
+    const files = [{ name: 'a.pdf', mimeType: 'application/pdf', base64: 'JVBERi0=' }]
+    store.append(group.id, { kind: 'user' }, '', undefined, files)
+    expect(store.messages(group.id).map(message => message.attachments)).toEqual([undefined, files])
+    db.exec("UPDATE project_group_messages SET attachments_json = '{'")
+    expect(store.messages(group.id)[1]?.attachments).toBeUndefined()
+  })
+
+  it('reads cross-project member metadata live and tolerates sessions with no project', () => {
+    db.exec(`INSERT INTO projects VALUES ('other', '/other', 'Other Project');
+      UPDATE sessions SET project_id = 'other' WHERE id = 'b';`)
+    store.save(group, () => [a, b])
+    expect(store.members(group.id)).toEqual([
+      expect.objectContaining({ sessionId: 'a', projectPath: '/project', projectName: 'Current' }),
+      expect.objectContaining({ sessionId: 'b', projectPath: '/other', projectName: 'Other Project' }),
+    ])
+    db.exec("UPDATE projects SET name = 'Renamed' WHERE id = 'other'")
+    expect(store.members(group.id)[1].projectName).toBe('Renamed')
+    db.exec("UPDATE sessions SET project_id = NULL WHERE id = 'b'")
+    expect(store.members(group.id)[1]).toMatchObject({ projectPath: undefined, projectName: undefined })
+  })
+
+  it('finds each affected group once across project boundaries', () => {
+    db.exec(`INSERT INTO projects VALUES ('other', '/other', 'Other');
+      UPDATE sessions SET project_id = 'other' WHERE id = 'b';`)
+    store.save(group, () => [a, b])
+    store.save({ ...group, id: 'other-group', projectPath: '/other' }, () => [b])
+    expect(store.groupsAffectedByProject('/other')).toEqual([
+      { id: 'group', projectPath: '/project' }, { id: 'other-group', projectPath: '/other' },
+    ])
+    expect(store.groupsAffectedByProject('/missing')).toEqual([])
+  })
 
   it('keeps session rows and existing bot rooms when a group is removed', () => {
     store.save(group, () => [a, b])

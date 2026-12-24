@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EditorContent, useEditor, type Editor } from '@tiptap/react'
-import { ArrowUp, Loader2, Square } from 'lucide-react'
+import { NodeViewWrapper, ReactNodeViewRenderer, type JSONContent } from '@tiptap/react'
+import type { ImageAttachment } from '@superone/shared/agent-types'
+import { validateTurnAttachments } from '@superone/shared/attachment-validation'
+import { AttachmentChipPresenter } from '@superone/chat-view/presenters/AttachmentChip'
+import { AttachmentNode } from './attachment-node'
+import { downscaleImage, readAsBase64 } from './image-compress'
+import { toMentionPath } from '../chat-input-utils'
+import { ArrowUp, Loader2, Paperclip, Square, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { IconButton } from '@superone/ui/components/ui/icon-button'
 import type { BotSummary } from '@superone/shared/bot'
@@ -32,13 +39,14 @@ import { DesktopUserBubblePorts } from '../transcript/user-bubble-ports'
 import { requestReplyCommentEdit } from '../transcript/reply-comment-target'
 import { ReplyCommentChips } from './ReplyCommentChips'
 import { WebLinkDecoration } from './web-link-decoration'
-import { plainTextToTiptapDoc } from '@/lib/composer/plain-text-to-tiptap-doc'
+import { plainTextToTiptapDoc, plainTextToTiptapParagraphContent } from '@/lib/composer/plain-text-to-tiptap-doc'
 import { restorableDraftDoc } from './chat-input/restorable-draft-doc'
 import { clearRoomDraft, getRoomDraft, setRoomDraft } from '@/stores/room-drafts'
 
 export interface RoomComposerProps {
   members: RoomMember[]
   projectPath?: string
+  enableAttachments?: boolean
   placeholder?: string
   bots?: BotSummary[]
   replying?: boolean
@@ -58,18 +66,21 @@ export interface RoomComposerProps {
 function editorHasDraftContent(editor: Editor) {
   let hasSpecialNode = false
   editor.state.doc.descendants((node) => {
-    if (node.type.name === 'mention' || node.type.name === 'pasteChip') hasSpecialNode = true
+    if (node.type.name === 'mention' || node.type.name === 'pasteChip' || node.type.name === 'attachment') hasSpecialNode = true
   })
   return Boolean(editor.getText().trim()) || hasSpecialNode
 }
 
-function saveEditorDraft(key: string | undefined, editor: Editor) {
+function saveEditorDraft(key: string | undefined, editor: Editor, files: ImageAttachment[]) {
   if (!key || editor.isDestroyed) return
   if (!editorHasDraftContent(editor)) {
     clearRoomDraft(key)
     return
   }
-  setRoomDraft(key, { text: editor.getText(), docJson: editor.getJSON() })
+  const docJson = editor.getJSON()
+  const text = editor.getText()
+  const attachments = files.length ? serializeComposerDocument(docJson, text, files).attachments : []
+  setRoomDraft(key, { text, docJson, ...(attachments.length ? { attachments: [...new Set(attachments)] } : {}) })
 }
 
 export function RoomChatInput(props: RoomComposerProps) {
@@ -79,6 +90,7 @@ export function RoomChatInput(props: RoomComposerProps) {
 function RoomComposer({
   members,
   projectPath,
+  enableAttachments = false,
   placeholder: projectPlaceholder,
   bots,
   replying = false,
@@ -191,15 +203,73 @@ function RoomComposer({
     }
   }, [])
 
+  const picker = useRef<HTMLInputElement>(null)
+  const files = useRef<ImageAttachment[]>([])
+  const processing = useRef(false)
+  const [loadingFiles, setLoadingFiles] = useState(false)
+  const roomAttachment = useMemo(() => AttachmentNode.extend({
+    addNodeView() {
+      return ReactNodeViewRenderer(({ node, deleteNode }) => {
+        const { t } = useTranslation()
+        const file = files.current.find(item => item.id === node.attrs.id)
+        return <NodeViewWrapper as="span" contentEditable={false} data-attachment="" className="inline-flex items-center">
+          {file && <AttachmentChipPresenter att={file} />}
+          <button type="button" aria-label={t('common.delete')} onClick={deleteNode}><X className="size-3" /></button>
+        </NodeViewWrapper>
+      }, { as: 'span', className: 'mention-chip-wrapper' })
+    },
+  }), [])
+
+  async function insertFiles(selected: File[]) {
+    const ed = editorRef.current
+    if (!ed || ed.isDestroyed || processing.current || sendingRef.current || !selected.length) return
+    processing.current = true
+    setLoadingFiles(true)
+    try {
+      const nodes: JSONContent[] = []
+      const added: ImageAttachment[] = []
+      for (const file of selected) {
+        if (file.type.startsWith('image/') || file.type === 'application/pdf') {
+          // Use the same encoder as buildChatImage without staging originals in an unrelated session.
+          const attachment = file.type === 'application/pdf'
+            ? { name: file.name, mimeType: file.type, base64: await readAsBase64(file) }
+            : (await downscaleImage(file))?.attachment
+          if (!attachment) throw new Error(file.name)
+          const id = crypto.randomUUID()
+          added.push({ ...attachment, id })
+          nodes.push({ type: 'attachment', attrs: { id } })
+        } else {
+          const path = window.app.getPathForFile(file)
+          if (!path) throw new Error(file.name)
+          const directory = (await window.app.pathStat(path))?.isDirectory
+          const value = toMentionPath(path, mentionProjectRef.current)
+          nodes.push({ type: 'mention', attrs: {
+            kind: directory ? 'directory' : 'file', value, displayName: file.name,
+          } })
+        }
+      }
+      if (ed.isDestroyed || editorRef.current !== ed) return
+      const current = serializeComposerDocument(ed.getJSON(), ed.getText(), files.current)
+      validateTurnAttachments([...current.attachments, ...added])
+      files.current = [...files.current, ...added]
+      ed.chain().focus().insertContent(nodes).run()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      processing.current = false
+      setLoadingFiles(false)
+    }
+  }
+
   const send = useCallback(async () => {
     const ed = editorRef.current
-    if (!ed || ed.isDestroyed || sendingRef.current) return
+    if (!ed || ed.isDestroyed || sendingRef.current || processing.current) return
     const sentDraft = draftKey ? getRoomDraft(draftKey) : null
-    const { segments, mentions: editorMentions } = serializeComposerDocument(ed.getJSON(), ed.getText(), [])
+    const { segments, mentions: editorMentions, attachments } = serializeComposerDocument(ed.getJSON(), ed.getText(), files.current)
     const trimmed = segmentsText(segments).trim()
     const currentQuotes = quotesRef.current
     const currentReplyComments = replyCommentsRef.current
-    if (!trimmed && currentQuotes.length === 0 && currentReplyComments.length === 0) return
+    if (!trimmed && !attachments.length && currentQuotes.length === 0 && currentReplyComments.length === 0) return
     let quoteSuffix = ''
     if (currentQuotes.length === 1) {
       quoteSuffix = `\n\n<quote>\n${currentQuotes[0]}\n</quote>`
@@ -217,6 +287,7 @@ function RoomComposer({
       toast.error(t('rooms.messageTooLong', { max: ROOM_MESSAGE_MAX }))
       return
     }
+    sendingRef.current = true
     setSending(true)
     try {
       const mentions = editorMentions.map((m) =>
@@ -226,13 +297,14 @@ function RoomComposer({
       )
       await onSendRef.current(
         payload,
-        mentions.length > 0 ? { mentions } : undefined,
+        attachments.length ? { mentions, attachments } : mentions.length ? { mentions } : undefined,
       )
       if (draftKey && getRoomDraft(draftKey) !== sentDraft) return
       if (draftKey) clearRoomDraft(draftKey)
       if (ed.isDestroyed || !ed.view.dom.isConnected) return
       onClearQuotesRef.current?.()
       onClearReplyCommentsRef.current?.()
+      files.current = []
       ed.commands.clearContent(true)
       setDraft('')
       setHasPasteChips(false)
@@ -243,6 +315,7 @@ function RoomComposer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }, [draftKey, t])
@@ -302,6 +375,7 @@ function RoomComposer({
       ...createComposerBaseExtensions(() => placeholderRef.current),
       MentionNode,
       PasteChipNode,
+      ...(enableAttachments ? [roomAttachment] : []),
       ChipSelection,
       SessionMentionDecoration.configure({ context: sessionProjectOptions }),
       EnvironmentMentionDecoration.configure({ context: null }),
@@ -316,6 +390,13 @@ function RoomComposer({
       },
       handleKeyDown: (_view, event) => handleKeyDownRef.current(event),
       handlePaste: (_view, event) => {
+        if (enableAttachments && event.clipboardData?.files?.length) {
+          event.preventDefault()
+          void insertFiles(Array.from(event.clipboardData.files))
+          return true
+        }
+        const html = event.clipboardData?.getData('text/html')
+        if (html?.includes('data-pm-slice') && /data-(mention|paste-chip|attachment)/.test(html)) return false
         const plainText = event.clipboardData?.getData('text/plain')
         if (plainText) {
           const markers = findMiniAppMentionMarkers(plainText)
@@ -342,6 +423,9 @@ function RoomComposer({
             editorRef.current?.chain().focus().insertContent({ type: 'pasteChip', attrs: { text: plainText } }).run()
             return true
           }
+          event.preventDefault()
+          editorRef.current?.chain().focus().insertContent(plainTextToTiptapParagraphContent(plainText)).run()
+          return true
         }
         return false
       },
@@ -352,11 +436,11 @@ function RoomComposer({
       let hasPaste = false
       let hasMentions = false
       ed.state.doc.descendants((node) => {
-        if (node.type.name === 'pasteChip') hasPaste = true
+        if (node.type.name === 'pasteChip' || node.type.name === 'attachment') hasPaste = true
         else if (node.type.name === 'mention') hasMentions = true
       })
       setHasPasteChips(hasPaste || hasMentions)
-      saveEditorDraft(draftKey, ed)
+      saveEditorDraft(draftKey, ed, files.current)
 
       const { from } = ed.state.selection
       const $pos = ed.state.doc.resolve(from)
@@ -421,6 +505,7 @@ function RoomComposer({
   useEffect(() => {
     if (!editor || editor.isDestroyed || !draftKey) return
     const saved = getRoomDraft(draftKey)
+    files.current = saved?.attachments ?? []
     isRestoringDraftRef.current = true
     try {
       if (saved?.docJson) editor.commands.setContent(restorableDraftDoc(saved.docJson), { emitUpdate: false })
@@ -429,7 +514,7 @@ function RoomComposer({
       setDraft(saved?.text ?? editor.getText())
       let hasSpecialNode = false
       editor.state.doc.descendants((node) => {
-        if (node.type.name === 'mention' || node.type.name === 'pasteChip') hasSpecialNode = true
+        if (node.type.name === 'mention' || node.type.name === 'pasteChip' || node.type.name === 'attachment') hasSpecialNode = true
       })
       setHasPasteChips(hasSpecialNode)
       setMentionActive(false)
@@ -466,7 +551,20 @@ function RoomComposer({
 
   return (
     <DesktopUserBubblePorts>
-      <ComposerBox constrainWidth data-room-composer="">
+      <ComposerBox constrainWidth data-room-composer=""
+        onDragOverCapture={event => {
+          if (!enableAttachments || !event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          event.stopPropagation()
+          event.dataTransfer.dropEffect = 'copy'
+        }}
+        onDropCapture={event => {
+          if (!enableAttachments || !event.dataTransfer.files.length) return
+          event.preventDefault()
+          event.stopPropagation()
+          void insertFiles(Array.from(event.dataTransfer.files))
+        }}
+      >
         {replyComments.length > 0 && onRemoveReplyComment && onClearReplyComments && (
           <ReplyCommentChips
             comments={replyComments}
@@ -501,6 +599,16 @@ function RoomComposer({
           <EditorContent editor={editor} />
         </RoomMentionMembersProvider>
         <div className="mt-1.5 flex items-center justify-end gap-1.5">
+          {enableAttachments && <>
+            <input hidden ref={picker} type="file" multiple onChange={event => {
+              void insertFiles(Array.from(event.target.files ?? []))
+              event.target.value = ''
+            }} />
+            <IconButton variant="ghost" size="sm" className="mr-auto" disabled={loadingFiles || sending}
+              aria-label={t('mediaComposer.attach')} tooltip={t('mediaComposer.attach')} onClick={() => picker.current?.click()}>
+              {loadingFiles ? <Loader2 className="animate-spin" /> : <Paperclip />}
+            </IconButton>
+          </>}
           {replying ? (
             <IconButton
               variant="ghost"
@@ -518,7 +626,7 @@ function RoomComposer({
               size="sm"
               aria-label={t('rooms.send')}
               tooltip={t('rooms.send')}
-              disabled={!hasContent || sending}
+              disabled={!hasContent || sending || loadingFiles}
               className="rounded-full border border-foreground bg-foreground text-background hover:bg-foreground/90 hover:text-background disabled:border-border disabled:bg-transparent disabled:text-muted-foreground disabled:opacity-30"
               onClick={() => void send()}
             >

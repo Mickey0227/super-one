@@ -1,6 +1,20 @@
 import { randomUUID } from 'node:crypto'
+import type { ImageAttachment } from '@superone/shared/agent-types'
 import type Database from 'better-sqlite3'
 import { parseProjectGroupMentions, slugifyGroupMemberName, type ProjectGroupExecutionMode, type ProjectGroupMember, type ProjectGroupMessage, type ProjectGroupSender, type ProjectGroupSummary } from '@superone/shared/project-groups'
+
+function readAttachments(json: string | null): ProjectGroupMessage['attachments'] {
+  if (!json) return undefined
+  try {
+    const files: unknown = JSON.parse(json)
+    if (Array.isArray(files) && files.length && files.every(file =>
+      typeof file?.name === 'string' && typeof file.mimeType === 'string' && typeof file.base64 === 'string'
+    )) return files
+  } catch {
+    // A corrupt attachment must not hide the rest of the group history.
+  }
+  return undefined
+}
 
 export function ensureProjectGroupsSchema(db: Database.Database): void {
   db.exec(`
@@ -23,7 +37,7 @@ export function ensureProjectGroupsSchema(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS project_group_messages (
       id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES project_groups(id) ON DELETE CASCADE,
       seq INTEGER NOT NULL, sender_kind TEXT NOT NULL, sender_member_id TEXT, sender_name TEXT,
-      content TEXT NOT NULL, mentions_json TEXT NOT NULL, created_at TEXT NOT NULL,
+      content TEXT NOT NULL, mentions_json TEXT NOT NULL, attachments_json TEXT, created_at TEXT NOT NULL,
       UNIQUE(group_id, seq)
     );
     CREATE TABLE IF NOT EXISTS project_group_cursors (
@@ -32,6 +46,10 @@ export function ensureProjectGroupsSchema(db: Database.Database): void {
       seq INTEGER NOT NULL, PRIMARY KEY(group_id, member_id)
     );
   `)
+  const messageColumns = db.prepare('PRAGMA table_info(project_group_messages)').all() as { name: string }[]
+  if (!messageColumns.some(column => column.name === 'attachments_json')) {
+    db.exec('ALTER TABLE project_group_messages ADD COLUMN attachments_json TEXT')
+  }
   const groupColumns = db.prepare('PRAGMA table_info(project_groups)').all() as { name: string }[]
   if (!groupColumns.some((column) => column.name === 'compact_seq')) {
     db.exec('ALTER TABLE project_groups ADD COLUMN compact_seq INTEGER NOT NULL DEFAULT 0')
@@ -58,7 +76,7 @@ const normalizeGroupRow = (row: RawGroupRow | undefined): GroupRow | undefined =
   compactSummary: row.compactSummary || undefined,
 } : undefined
 const memberFields = `m.id, m.session_id AS sessionId, m.name, m.slug, m.harness_id AS harnessId,
-  s.title AS sessionTitle`
+  s.title AS sessionTitle, p.path AS projectPath, p.name AS projectName`
 
 export class ProjectGroupStore {
   constructor(private readonly getDb: () => Database.Database) {}
@@ -66,8 +84,19 @@ export class ProjectGroupStore {
   private get db() { return this.getDb() }
 
   members(id: string): ProjectGroupMember[] {
-    return this.db.prepare(`SELECT ${memberFields} FROM project_group_members m LEFT JOIN sessions s ON s.id = m.session_id
-      WHERE m.group_id = ? ORDER BY m.sort_order ASC, m.rowid ASC`).all(id) as ProjectGroupMember[]
+    const rows = this.db.prepare(`SELECT ${memberFields} FROM project_group_members m LEFT JOIN sessions s ON s.id = m.session_id
+      LEFT JOIN projects p ON p.id = s.project_id
+      WHERE m.group_id = ? ORDER BY m.sort_order ASC, m.rowid ASC`).all(id) as (Omit<ProjectGroupMember, 'projectPath' | 'projectName'> & { projectPath: string | null; projectName: string | null })[]
+    return rows.map((row) => ({ ...row, projectPath: row.projectPath ?? undefined, projectName: row.projectName ?? undefined }))
+  }
+
+  /** Refresh a project's own groups and groups borrowing its sessions, once each. */
+  groupsAffectedByProject(path: string): { id: string; projectPath: string }[] {
+    return this.db.prepare(`SELECT g.id, g.project_path AS projectPath FROM project_groups g
+      WHERE g.project_path = ? OR EXISTS (
+        SELECT 1 FROM project_group_members m JOIN sessions s ON s.id = m.session_id
+        JOIN projects p ON p.id = s.project_id WHERE m.group_id = g.id AND p.path = ?
+      )`).all(path, path) as { id: string; projectPath: string }[]
   }
 
   externalPath(sessionId: string): string | undefined {
@@ -138,7 +167,7 @@ export class ProjectGroupStore {
     })()
   }
 
-  append(id: string, sender: ProjectGroupSender, content: string, structured?: Parameters<typeof parseProjectGroupMentions>[3]): ProjectGroupMessage {
+  append(id: string, sender: ProjectGroupSender, content: string, structured?: Parameters<typeof parseProjectGroupMentions>[3], files?: readonly ImageAttachment[]): ProjectGroupMessage {
     return this.db.transaction(() => {
       const members = this.members(id)
       const senderName = sender.kind === 'agent' ? members.find((member) => member.id === sender.memberId)?.name : undefined
@@ -148,20 +177,22 @@ export class ProjectGroupStore {
         agent_turns_since_user = CASE WHEN ? = 'user' THEN 0 ELSE agent_turns_since_user END
         WHERE id = ? RETURNING last_seq AS seq`).get(createdAt, sender.kind, id) as { seq: number }
       const mentions = parseProjectGroupMentions(content, members, sender, structured)
-      const message = { id: randomUUID(), groupId: id, seq, sender, senderName, content, mentions, createdAt }
-      this.db.prepare(`INSERT INTO project_group_messages (id, group_id, seq, sender_kind, sender_member_id, sender_name, content, mentions_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(message.id, id, seq, sender.kind, sender.kind === 'agent' ? sender.memberId : null, senderName ?? null, content, JSON.stringify(mentions), createdAt)
+      const attachments = files?.length ? [...files] : undefined
+      const message = { attachments, id: randomUUID(), groupId: id, seq, sender, senderName, content, mentions, createdAt }
+      this.db.prepare(`INSERT INTO project_group_messages (id, group_id, seq, sender_kind, sender_member_id, sender_name, content, mentions_json, attachments_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(message.id, id, seq, sender.kind, sender.kind === 'agent' ? sender.memberId : null, senderName ?? null, content, JSON.stringify(mentions), attachments ? JSON.stringify(attachments) : null, createdAt)
       if (sender.kind === 'agent') this.advance(id, sender.memberId, seq, false)
       return message
     })()
   }
 
   messages(id: string, after = 0): ProjectGroupMessage[] {
-    type Row = Omit<ProjectGroupMessage, 'sender' | 'mentions'> & { senderKind: ProjectGroupSender['kind']; memberId: string; mentionsJson: string }
+    type Row = Omit<ProjectGroupMessage, 'sender' | 'mentions'> & { senderKind: ProjectGroupSender['kind']; memberId: string; mentionsJson: string; attachmentsJson: string | null }
     const rows = this.db.prepare(`SELECT id, group_id AS groupId, seq, sender_kind AS senderKind, sender_member_id AS memberId,
-      sender_name AS senderName, content, mentions_json AS mentionsJson, created_at AS createdAt FROM project_group_messages
+      sender_name AS senderName, content, mentions_json AS mentionsJson, attachments_json AS attachmentsJson, created_at AS createdAt FROM project_group_messages
       WHERE group_id = ? AND seq > ? ORDER BY seq`).all(id, after) as Row[]
-    return rows.map(({ senderKind, memberId, mentionsJson, senderName, ...row }) => ({
+    return rows.map(({ senderKind, memberId, mentionsJson, attachmentsJson, senderName, ...row }) => ({
+      attachments: readAttachments(attachmentsJson),
       ...row, senderName: senderName || undefined,
       sender: senderKind === 'user' ? { kind: 'user' } : { kind: 'agent', memberId }, mentions: JSON.parse(mentionsJson),
     }))

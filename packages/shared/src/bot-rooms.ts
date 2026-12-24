@@ -1,3 +1,4 @@
+import type { ImageAttachment } from './agent-types'
 /**
  * Group chat between the user and several bots (docs/features/bots.md §Group
  * chat). One ordered log, written by the host, that every member reads; the
@@ -69,12 +70,14 @@ export interface RoomStructuredMention {
 export type RoomForwardedMessage = Omit<ForwardableMessage, 'id'>
 
 export interface RoomPostOptions {
+  attachments?: ImageAttachment[]
   mentions?: readonly RoomStructuredMention[]
   /** Messages the user forwards with this one. The user's only: a bot's message carries none. */
   forwarded?: readonly RoomForwardedMessage[]
 }
 
 export interface RoomMessage {
+  attachments?: ImageAttachment[]
   id: string
   roomId: string
   seq: number

@@ -11,6 +11,7 @@ describe('project group floor', () => {
   let store: ProjectGroupStore
   let floor: ProjectGroupFloor
   const draft = vi.fn()
+  const notifySessionList = vi.fn()
   const stream = (id: string, text: string) => {
     const messages = mocks.get(id)!.snapshot.messages
     const messageId = 'live-' + id
@@ -21,7 +22,7 @@ describe('project group floor', () => {
     emit(id, { type: 'content_delta', messageId, delta: block, replace: true })
   }
   const active = new Map<string, () => void>()
-  const sent: Array<{ sessionId: string; prompt: string; display: unknown }> = []
+  const sent: Array<{ sessionId: string; prompt: string; images?: unknown; display: unknown }> = []
   const responses = new Map<string, string>()
   const listeners = new Set<Parameters<SessionManager['onAny']>[0]>()
   const mocks = new Map<string, Session>()
@@ -29,13 +30,14 @@ describe('project group floor', () => {
 
   beforeEach(() => {
     draft.mockClear()
+    notifySessionList.mockClear()
     active.clear(); sent.length = 0; responses.clear(); listeners.clear(); mocks.clear()
     for (const id of ['a', 'b']) clearNativeDshWritebackDeferred(id)
     db = new Database(':memory:')
     db.pragma('foreign_keys = ON')
     db.exec(`
-      CREATE TABLE projects (path TEXT PRIMARY KEY); INSERT INTO projects VALUES ('/project');
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT); INSERT INTO sessions (id) VALUES ('a'), ('b');
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT UNIQUE, name TEXT); INSERT INTO projects VALUES ('project', '/project', 'Current');
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, project_id TEXT); INSERT INTO sessions (id, project_id) VALUES ('a', 'project'), ('b', 'project');
     `)
     ensureProjectGroupsSchema(db)
     store = new ProjectGroupStore(() => db)
@@ -46,7 +48,7 @@ describe('project group floor', () => {
         send: async (request, options) => {
           options?.beforeInput?.()
           options?.onInputAccepted?.()
-          sent.push({ sessionId: id, prompt: request.content, display: request.userMessageContent })
+          sent.push({ sessionId: id, prompt: request.content, ...(request.images ? { images: request.images } : {}), display: request.userMessageContent })
           emit(id, { type: 'status_change', status: 'streaming' })
           active.set(id, () => {
             active.delete(id)
@@ -59,7 +61,7 @@ describe('project group floor', () => {
       } satisfies Pick<Session, 'send' | 'interrupt' | 'isStreaming' | 'getPendingInteractions'> & { lease: object; snapshot: object }
       mocks.set(id, session as unknown as Session)
     }
-    floor = new ProjectGroupFloor({ store, draft, changed: vi.fn(), notifySessionList: vi.fn(), sessions: {
+    floor = new ProjectGroupFloor({ store, draft, changed: vi.fn(), notifySessionList, sessions: {
       getSession: () => null, resumeSession: (id) => mocks.get(id)!, onAny: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     } })
   })
@@ -72,6 +74,45 @@ describe('project group floor', () => {
   const group = (executionMode?: 'serial' | 'parallel', turnLimit?: number) => floor.save({
     projectPath: '/project', name: 'Planning', executionMode, turnLimit, members: [],
   }, () => [{ sessionId: 'a', name: 'Codex', harnessId: 'codex' }, { sessionId: 'b', name: 'DeepSeek', harnessId: 'dsh' }])
+
+  it('archives an image alone and sends incremental attachments in order with the next mention', () => {
+    const { id } = group('parallel')
+    const png = { name: 'a.png', mimeType: 'image/png', base64: 'iVBORw0KGgo=' }
+    const pdf = { name: 'b.pdf', mimeType: 'application/pdf', base64: 'JVBERi0=' }
+    expect(() => floor.post(id, '', [], [{ ...png, base64: 'invalid' }])).toThrow()
+    floor.post(id, '', [], [png])
+    expect(sent).toHaveLength(0)
+    floor.post(id, '@all review', [], [pdf])
+    expect(sent).toHaveLength(2)
+    for (const request of sent) {
+      expect(request.images).toEqual([png, pdf])
+      expect(request.prompt).toContain('[附件: a.png]')
+      expect(request.display).toMatchObject([
+        { type: 'text', text: expect.stringContaining('review') },
+        { type: 'image', name: png.name }, { type: 'document', name: pdf.name },
+      ])
+    }
+    active.get('a')?.()
+    active.get('b')?.()
+  })
+
+  it.each(['complete', 'error', 'stop'] as const)('refreshes both projects after a cross-project turn: %s', async (outcome) => {
+    db.exec(`INSERT INTO projects VALUES ('other', '/other', 'Other');
+      UPDATE sessions SET project_id = 'other' WHERE id = 'a';`)
+    const { id } = group()
+    floor.post(id, '@codex start')
+    expect(sent.map(item => item.sessionId)).toEqual(['a'])
+    expect(sent[0]?.prompt).toContain('group project "/project"')
+    notifySessionList.mockClear()
+    if (outcome === 'stop') await floor.stop(id)
+    else {
+      if (outcome === 'error') emit('a', { type: 'message_error', messageId: 'reply-a', error: 'Failed' })
+      active.get('a')?.()
+    }
+    await vi.waitFor(() => expect(floor.get(id)?.summary.busy).toBe(false))
+    expect(notifySessionList.mock.calls).toEqual([['/project'], ['/other']])
+    expect(db.prepare('SELECT project_id FROM sessions WHERE id = ?').get('a')).toEqual({ project_id: 'other' })
+  })
 
   it('coalesces parallel drafts and commits each reply once', async () => {
     const { id, members } = group('parallel')
@@ -145,6 +186,21 @@ describe('project group floor', () => {
     await floor.stop(id)
     await vi.waitFor(() => expect(floor.get(id)?.summary.busy).toBe(false))
     expect(floor.get(id)?.messages).toHaveLength(1)
+  })
+
+  it.each(['serial', 'parallel'] as const)('respects %s scheduling across groups sharing a source checkout', async mode => {
+    db.exec("INSERT INTO projects VALUES ('other', '/other', 'Other')")
+    const first = floor.save({ projectPath: '/other', name: 'Other', executionMode: mode, members: [] },
+      () => [{ sessionId: 'a', name: 'Codex', harnessId: 'codex' }])
+    const second = group('parallel')
+    floor.post(first.id, '@codex start')
+    floor.post(second.id, '@deepseek start')
+    const started = [...active.keys()]
+    active.get('a')?.()
+    await vi.waitFor(() => expect([...active.keys()]).toEqual(['b']))
+    active.get('b')?.()
+    await vi.waitFor(() => expect(floor.get(second.id)?.summary.busy).toBe(false))
+    expect(started).toEqual(mode === 'serial' ? ['a'] : ['a', 'b'])
   })
 
   it('queues a second serial group on the same checkout until the first settles', async () => {

@@ -6,9 +6,10 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@superone/ui/components/ui/input'
 import { HARNESS_CAPABILITIES } from '@superone/shared/harness/harness-capabilities'
 import { PROJECT_GROUP_DEFAULT_TURN_LIMIT, PROJECT_GROUP_MAX_MEMBERS, PROJECT_GROUP_MAX_TURN_LIMIT, type NativeSessionCandidate, type NativeSessionHarness, type ProjectGroupExecutionMode, type ProjectGroupMemberInput, type ProjectGroupsAPI, type ProjectGroupSummary } from '@superone/shared/project-groups'
+import { projectGroupSessionTitle } from './project-group-labels'
 
 type Project = { path: string; name: string }
-type DraftMember = { key: string; defaultName: string; subtitle: string; input: ProjectGroupMemberInput }
+type DraftMember = { key: string; defaultName: string; subtitle: string; searchText?: string; input: ProjectGroupMemberInput }
 type Options = Awaited<ReturnType<ProjectGroupsAPI['options']>>
 const nativeHarnesses: NativeSessionHarness[] = ['codex', 'acp-antigravity', 'dsh']
 const selectClass = 'h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm'
@@ -46,7 +47,7 @@ function GroupFields({ path, group, api, onClose, onSaved }: {
   const [limit, setLimit] = useState(String(group?.turnLimit ?? PROJECT_GROUP_DEFAULT_TURN_LIMIT))
   const [members, setMembers] = useState<DraftMember[]>(() => group?.members.map((member) => {
     const harnessName = HARNESS_CAPABILITIES[member.harnessId].displayName
-    const sessionTitle = member.sessionTitle?.trim() ?? ''
+    const sessionTitle = projectGroupSessionTitle(member, path, member.sessionTitle)
     return {
       key: member.sessionId,
       defaultName: harnessName,
@@ -153,6 +154,7 @@ function MemberPicker({ path, api, options, members, onChange }: {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const [source, setSource] = useState<NativeSessionHarness | 'existing'>('existing')
+  const [scope, setScope] = useState<'current' | 'all'>('current')
   const [results, setResults] = useState<Partial<Record<NativeSessionHarness, Discovery>>>({})
   const full = members.length >= PROJECT_GROUP_MAX_MEMBERS
   const selected = new Set(members.map((member) => member.key))
@@ -161,21 +163,28 @@ function MemberPicker({ path, api, options, members, onChange }: {
     if (results[id] && 'loading' in results[id]) return
     const update = (value: Discovery) => setResults((prev) => ({ ...prev, [id]: value }))
     update({ loading: true })
-    try { update({ rows: await api.discover(path, id) }) }
+    try { update({ rows: await api.discover(path, id, id === 'codex' ? 'all' : 'current') }) }
     catch (cause) { update({ error: String(cause) }) }
   }
 
   const rows: DraftMember[] = source === 'existing'
-    ? options.sessions.map(({ sessionId, title, harnessId }) => {
+    ? options.sessions.filter((session) => scope === 'all' || !session.projectPath || session.projectPath === path).map((session) => {
+      const { sessionId, title, harnessId } = session
       const agent = HARNESS_CAPABILITIES[harnessId].displayName
-      return { key: sessionId, defaultName: agent, subtitle: agent + ' · ' + title, input: { kind: 'existing', sessionId } }
+      return { key: sessionId, defaultName: agent, subtitle: agent + ' · ' + projectGroupSessionTitle(session, path, title),
+        searchText: [agent, title, session.projectName].filter(Boolean).join(' '), input: { kind: 'existing', sessionId } }
     })
-    : (state && 'rows' in state ? state.rows : []).map(({ id, title, harnessId }) => {
-      const agent = HARNESS_CAPABILITIES[harnessId].displayName
-      return { key: harnessId + ':' + id, defaultName: agent, subtitle: agent + ' · ' + title, input: { kind: 'native', harnessId, candidateId: id } }
-    })
+    : (state && 'rows' in state ? state.rows : [])
+      .filter(row => source !== 'codex' || scope === 'all' || row.cwd === path)
+      .map(({ id, title, harnessId, cwd }) => {
+        const agent = HARNESS_CAPABILITIES[harnessId].displayName
+        const origin = harnessId === 'codex' && cwd !== path ? { projectPath: cwd } : {}
+        return { key: harnessId + ':' + id, defaultName: agent, searchText: cwd,
+          subtitle: agent + ' · ' + projectGroupSessionTitle(origin, path, title),
+          input: { kind: 'native', harnessId, candidateId: id, ...origin } }
+      })
   const term = query.trim().toLowerCase()
-  const visible = rows.filter((row) => row.subtitle.toLowerCase().includes(term))
+  const visible = rows.filter((row) => `${row.subtitle} ${row.searchText ?? ''}`.toLowerCase().includes(term))
 
   return (
     <div className="grid min-w-0 gap-2">
@@ -205,6 +214,15 @@ function MemberPicker({ path, api, options, members, onChange }: {
           </Button>
         ))}
       </div>
+      {(source === 'existing' || source === 'codex') && <div role="group" aria-label={t('projectGroups.sessionScope')} className="flex flex-wrap gap-1">
+        {(['current', 'all'] as const).map((value) => <Button key={value} type="button" size="sm"
+          variant={scope === value ? 'secondary' : 'ghost'} aria-pressed={scope === value} onClick={() => setScope(value)}>
+          {t(value === 'current' ? 'projectGroups.currentProject' : 'projectGroups.allProjects')}
+        </Button>)}
+      </div>}
+      {source === 'codex' && scope === 'all' && (
+        <p className="text-xs text-muted-foreground">{t('projectGroups.codexFolderHint')}</p>
+      )}
       {source !== 'existing' && <div className="flex items-center justify-between text-xs text-muted-foreground">
         {HARNESS_CAPABILITIES[source].displayName}
         <Button type="button" variant="ghost" size="sm" disabled={!!state && 'loading' in state}
@@ -217,13 +235,13 @@ function MemberPicker({ path, api, options, members, onChange }: {
         {state && 'loading' in state ? <p role="status">{t('common.loading')}</p>
           : state && 'error' in state ? <p role="alert" className="break-words text-destructive">{state.error}</p>
           : !visible.length ? <p role="status" className="p-2 text-muted-foreground">
-            {t(term ? 'projectGroups.noMatches' : source === 'existing' ? 'projectGroups.noSessions' : 'projectGroups.noNative')}
+            {t(term ? 'projectGroups.noMatches' : source === 'existing' ? scope === 'all' ? 'projectGroups.noLocalSessions' : 'projectGroups.noSessions' : 'projectGroups.noNative')}
           </p> : visible.map((row) => {
             const checked = selected.has(row.key)
             return <label key={row.key} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 hover:bg-muted has-checked:bg-accent has-disabled:opacity-50">
               <input type="checkbox" checked={checked} disabled={full && !checked}
                 onChange={() => onChange(checked ? members.filter((item) => item.key !== row.key) : [...members, row])} />
-              <span className="min-w-0 truncate" title={row.subtitle}>{row.subtitle}</span>
+              <span className="min-w-0 truncate" title={row.input.kind === 'native' && row.input.projectPath ? row.input.projectPath : row.subtitle}>{row.subtitle}</span>
             </label>
           })}
       </div>

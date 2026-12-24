@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import type { ProjectGroupsAPI } from '@superone/shared/project-groups'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ProjectGroupView } from './ProjectGroupView'
@@ -6,6 +7,106 @@ import { ProjectGroupEditorDialog } from './ProjectGroupEditorDialog'
 import { projectGroupFixture, projectGroupMemberModels, projectGroupMessages, projectGroupsApiFixture } from './project-group.fixtures'
 
 describe('project group interactions', () => {
+  it('restores an image-only draft across rooms, deletes chips and sends dropped files', async () => {
+    const post = vi.fn(async () => {})
+    const api = projectGroupsApiFixture({ post })
+    const view = (id: string) => <ProjectGroupView id={id} api={api} projectName={() => 'Current'}
+      onOpenMember={async () => {}} onRemoved={() => {}} />
+    const { container, rerender } = render(view('images'))
+    const editor = await screen.findByRole('textbox')
+    const file = new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)], 'image.png', { type: 'image/png' })
+    fireEvent.paste(editor, { clipboardData: { files: [file], getData: () => '' } })
+    const chip = () => container.querySelector('[data-attachment] button')
+    await vi.waitFor(() => expect(chip()).toBeTruthy())
+    rerender(view('other'))
+    await vi.waitFor(() => expect(chip()).toBeNull())
+    rerender(view('images'))
+    await vi.waitFor(() => expect(chip()).toBeTruthy())
+    fireEvent.click(container.querySelector('[data-attachment] > button')!)
+    await vi.waitFor(() => expect(chip()).toBeNull())
+    const restored = await screen.findByRole('textbox')
+    fireEvent.drop(restored, { dataTransfer: { files: [file], types: ['Files'] } })
+    await vi.waitFor(() => expect(chip()).toBeTruthy())
+    fireEvent.keyDown(restored, { key: 'Enter' })
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith('images', '', [], [
+      expect.objectContaining({ name: file.name, base64: 'iVBORw0KGgo=' }),
+    ]))
+    await vi.waitFor(() => expect(chip()).toBeNull())
+  })
+
+  it('renders archived files and sends a pasted URL with a PDF', async () => {
+    const post = vi.fn(async () => {})
+    const pdf = { name: 'notes.pdf', mimeType: 'application/pdf', base64: 'JVBERi0=' }
+    const messages = [{ ...projectGroupMessages[0]!, content: '', attachments: [
+      pdf, { name: 'shot.png', mimeType: 'image/png', base64: 'iVBORw0KGgo=' },
+    ] }]
+    const { container } = render(<ProjectGroupView id="group" api={projectGroupsApiFixture({
+      post, get: async () => ({ summary: projectGroupFixture, messages }),
+    })} projectName={() => 'Current'} onOpenMember={async () => {}} onRemoved={() => {}} />)
+    expect(await screen.findByText(pdf.name)).toBeInTheDocument()
+    expect(screen.getByAltText('shot.png')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    const editor = await screen.findByRole('textbox')
+    const url = 'https://example.com/path'
+    fireEvent.paste(editor, { clipboardData: {
+      getData: (type: string) => type === 'text/plain' ? url : type === 'text/html' ? `<a href="${url}">示例网站</a>` : '',
+    } })
+    expect(editor).toHaveTextContent(url)
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: {
+      files: [new File(['%PDF-'], pdf.name, { type: pdf.mimeType })],
+    } })
+    await vi.waitFor(() => expect(container.querySelector('[data-attachment]')).toBeTruthy())
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith('group', url, [], [expect.objectContaining(pdf)]))
+  })
+
+  it('defaults to current-project sessions and preserves a foreign selection across scope and search changes', async () => {
+    const save = vi.fn(async () => projectGroupFixture)
+    render(<ProjectGroupEditorDialog project={{ path: '/project', name: 'Current' }} projects={[]}
+      onClose={() => {}} onSaved={() => {}} api={projectGroupsApiFixture({ save, options: async () => ({
+        harnesses: ['codex'], sessions: [
+          { sessionId: 'session-a', title: 'Local Review', harnessId: 'codex', projectPath: '/project', projectName: 'Current' },
+          { sessionId: 'foreign', title: 'API Review', harnessId: 'codex', projectPath: '/backend', projectName: 'Backend' },
+        ],
+      }) })} />)
+    await screen.findByRole('checkbox', { name: /Local Review/ })
+    expect(screen.getByRole('button', { name: /Current Project Only|仅当前项目/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('checkbox', { name: /API Review/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /All Projects|全部项目/ }))
+    const foreign = screen.getByRole('checkbox', { name: /Codex · \[Backend\] API Review/ })
+    fireEvent.click(foreign)
+    const search = screen.getByRole('searchbox')
+    for (const query of ['backend', 'codex', 'api review']) {
+      fireEvent.change(search, { target: { value: query } })
+      expect(screen.getByRole('checkbox', { name: /API Review/ })).toBeChecked()
+    }
+    fireEvent.click(screen.getByRole('button', { name: /Current Project Only|仅当前项目/ }))
+    expect(screen.queryByRole('checkbox', { name: /API Review/ })).toBeNull()
+    expect(screen.getByText('Codex · [Backend] API Review')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: /Group Name|群聊名称/ }), { target: { value: 'Cross Project' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save$|^保存$/ }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/project', members: [{ kind: 'existing', sessionId: 'foreign' }] }))
+  })
+
+  it('shows source project names in member cards and opens the member in its own project', async () => {
+    const member = { ...projectGroupFixture.members[0]!, projectPath: '/backend', projectName: 'Backend', sessionTitle: 'API Review' }
+    const group = { ...projectGroupFixture, members: [member] }
+    const onOpenMember = vi.fn(async () => {})
+    render(<ProjectGroupView id="group" api={projectGroupsApiFixture({ get: async () => ({ summary: group, messages: [] }) })}
+      projectName={() => 'Current'} onOpenMember={onOpenMember} onRemoved={() => {}} />)
+    expect(await screen.findByText('[Backend] API Review')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Codex\s*\[Backend\] API Review/ }))
+    expect(onOpenMember).toHaveBeenCalledWith('/backend', member.sessionId)
+  })
+
+  it('keeps the foreign source label when editing existing group members', async () => {
+    const group = { ...projectGroupFixture, members: [{ ...projectGroupFixture.members[0]!,
+      projectPath: '/backend', projectName: 'Backend', sessionTitle: 'API Review' }] }
+    render(<ProjectGroupEditorDialog project={{ path: '/project', name: 'Current' }} projects={[]}
+      group={group} api={projectGroupsApiFixture()} onClose={() => {}} onSaved={() => {}} />)
+    expect(screen.getByText('Codex · [Backend] API Review')).toBeInTheDocument()
+    await screen.findByRole('checkbox')
+  })
+
   it('streams only the current turn and replaces it with one committed bubble', async () => {
     const draft = { turnId: 'turn', memberId: 'member-a', text: '', revision: 0 }
     let push!: (id: string, value: typeof draft) => void
@@ -103,6 +204,28 @@ describe('project group interactions', () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Design', projectPath: '/project', executionMode: 'serial',
       members: [{ kind: 'existing', sessionId: 'session-a' }] }))
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(projectGroupFixture))
+  })
+
+  it('selects a Codex Desktop thread by its original project folder', async () => {
+    const save = vi.fn(async () => projectGroupFixture)
+    const discover = vi.fn<ProjectGroupsAPI['discover']>().mockResolvedValue([
+      { id: 'local', title: 'Local', cwd: '/project', harnessId: 'codex' },
+      { id: 'thread', title: 'Lighting', cwd: '/blender test', harnessId: 'codex' },
+    ])
+    render(<ProjectGroupEditorDialog api={projectGroupsApiFixture({ save, discover })}
+      project={{ path: '/project', name: 'Demo' }} projects={[]} onClose={() => {}} onSaved={() => {}} />)
+    fireEvent.change(screen.getByRole('textbox', { name: /Group Name|群聊名称/ }), { target: { value: 'Team' } })
+    fireEvent.click(await screen.findByRole('button', { name: /^Codex$/ }))
+    await screen.findByRole('checkbox', { name: /Local/ })
+    expect(screen.queryByText(/Lighting/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /All Projects|全部项目/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'blender' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: /\[blender test\] Lighting/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Save$|^保存$/ }))
+    expect(discover).toHaveBeenCalledWith('/project', 'codex', 'all')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ members: [
+      { kind: 'native', harnessId: 'codex', candidateId: 'thread', projectPath: '/blender test' },
+    ] }))
   })
 
   it('keeps selections across searches and native discovery without starting agents on open', async () => {
